@@ -1,5 +1,5 @@
 import { expect, type Download, type Locator, type Page } from '@playwright/test';
-import { selectRadixOption } from './app-shell.page';
+import { gotoAndWaitForRoute, selectRadixOption } from './app-shell.page';
 
 export class PipelinePage {
   readonly page: Page;
@@ -39,9 +39,7 @@ export class PipelinePage {
   }
 
   async goto(): Promise<void> {
-    await this.page.goto('/pipeline', { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, '/pipeline', 'pipeline');
   }
 
   async switchView(mode: 'kanban' | 'table'): Promise<void> {

@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { selectRadixOption } from './app-shell.page';
+import { gotoAndWaitForRoute, selectRadixOption } from './app-shell.page';
 
 export class MonitorsPage {
   readonly page: Page;
@@ -51,9 +51,7 @@ export class MonitorsPage {
   }
 
   async goto(): Promise<void> {
-    await this.page.goto('/monitors', { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, '/monitors', 'monitors');
   }
 
   async createMonitor(input: {

@@ -1,5 +1,10 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { assertChartSvgPositiveBounds } from './app-shell.page';
+import {
+  assertChartSvgPositiveBounds,
+  gotoAndWaitForRoute,
+  waitForRouteApiResponses,
+  waitForRouteSettled,
+} from './app-shell.page';
 
 export class CompetitorsPage {
   readonly page: Page;
@@ -21,9 +26,7 @@ export class CompetitorsPage {
   }
 
   async goto(): Promise<void> {
-    await this.page.goto('/competitors', { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, '/competitors', 'competitors');
   }
 
   async assertLoaded(): Promise<void> {
@@ -41,11 +44,12 @@ export class CompetitorsPage {
       .locator(`a[href="/triage?competitor=${encodeURIComponent(competitorName)}"]`)
       .first();
     await expect(link).toBeVisible();
-    await link.click();
+    await waitForRouteApiResponses(this.page, 'triage', async () => {
+      await link.click();
+    });
     await expect(this.page).toHaveURL(
       new RegExp(`/triage\\?competitor=${encodeURIComponent(competitorName)}`),
     );
-    await expect(this.page.getByTestId('page-triage')).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await waitForRouteSettled(this.page, 'triage');
   }
 }

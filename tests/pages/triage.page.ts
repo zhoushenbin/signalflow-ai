@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { assertSafeExternalLinks } from './app-shell.page';
+import { assertSafeExternalLinks, gotoAndWaitForRoute } from './app-shell.page';
 
 export class TriagePage {
   readonly page: Page;
@@ -45,9 +45,7 @@ export class TriagePage {
   }
 
   async goto(query = ''): Promise<void> {
-    await this.page.goto(`/triage${query}`, { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, `/triage${query}`, 'triage');
   }
 
   async selectFirstUntriagedSignal(): Promise<string> {

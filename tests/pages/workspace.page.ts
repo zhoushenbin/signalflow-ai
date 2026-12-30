@@ -1,4 +1,5 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { type Locator, type Page } from '@playwright/test';
+import { gotoAndWaitForRoute } from './app-shell.page';
 
 export class WorkspacePage {
   readonly page: Page;
@@ -48,9 +49,7 @@ export class WorkspacePage {
   }
 
   async goto(): Promise<void> {
-    await this.page.goto('/workspace', { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, '/workspace', 'workspace');
   }
 
   async saveSettings(): Promise<void> {

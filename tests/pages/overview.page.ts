@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import {
   assertChartSvgPositiveBounds,
   assertSafeExternalLinks,
+  gotoAndWaitForRoute,
 } from './app-shell.page';
 
 export class OverviewPage {
@@ -30,9 +31,7 @@ export class OverviewPage {
   }
 
   async goto(): Promise<void> {
-    await this.page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(this.root).toBeVisible();
-    await this.page.waitForLoadState('networkidle');
+    await gotoAndWaitForRoute(this.page, '/', 'overview');
   }
 
   async assertLoaded(): Promise<void> {

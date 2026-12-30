@@ -248,8 +248,8 @@ test.describe('Layer 1 — Full SaaS UI E2E (POM, Desktop & Mobile, Light & Dark
     const creditsAfter = (await creditsAfterRes.json()) as { availableBalance: number };
     expect(creditsAfter.availableBalance).toBe(creditsBefore.availableBalance - 3);
 
-    // Wait for any trailing post-completion /api/monitors refresh to settle
-    await page.waitForLoadState('networkidle');
+    // Wait for the queue status indicator to confirm polling transitioned back to Idle
+    await expect(monitors.root.getByText('Idle', { exact: true })).toBeVisible();
 
     // Deterministic idle-stop check (no waitForTimeout): wait for a /api/jobs poll request
     // across > 1.5x the 1500ms poll interval and assert none fires.
