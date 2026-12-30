@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Next.js & build outputs
+.next/
+out/
+dist/
+build/
+*.tsbuildinfo
+
+# Environment files
+.env
+.env*.local
+
+# Test & coverage outputs
+coverage/
+playwright-report/
+test-results/
+
+# Local visual review captures & media deliverables (keep binaries out of Git)
+artifacts/
+portfolio-media/
+
+# OS & logs
+.DS_Store
+*.log
+npm-debug.log*
