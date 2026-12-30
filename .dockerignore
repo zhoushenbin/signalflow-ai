@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules
+.next
+out
+dist
+build
+*.tsbuildinfo
+
+# Version control & docs
+.git
+docs/orca-runs
+
+# Environment files & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Test, coverage & local capture artifacts
+coverage
+playwright-report
+test-results
+artifacts
+portfolio-media
+
+# OS & logs
+.DS_Store
+*.log
+npm-debug.log*
