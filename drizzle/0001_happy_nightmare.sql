@@ -1,0 +1,2 @@
+CREATE INDEX "credit_reservations_expired_sweep_idx" ON "credit_reservations" USING btree ("expires_at","id") WHERE "credit_reservations"."status" = 'reserved' AND "credit_reservations"."expires_at" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "job_queue_tenant_monitor_created_idx" ON "job_queue" USING btree ("tenant_id","monitor_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);

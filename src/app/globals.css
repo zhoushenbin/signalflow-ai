@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F1F5F9;
+  --border-subtle: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --accent-primary: #4F46E5;
+  --accent-primary-hover: #4338CA;
+  --accent-soft: #EEF2FF;
+  --accent-ink: #4338CA;
+  --status-success: #059669;
+  --status-success-soft: #ECFDF5;
+  --status-success-ink: #047857;
+  --status-warning: #D97706;
+  --status-warning-soft: #FFFBEB;
+  --status-warning-ink: #92400E;
+  --status-danger: #DC2626;
+  --status-danger-soft: #FEF2F2;
+  --status-danger-ink: #B91C1C;
+  --status-info: #0284C7;
+  --status-info-soft: #F0F9FF;
+  --status-info-ink: #0369A1;
+  --chart-1: #4F46E5;
+  --chart-2: #059669;
+  --chart-3: #0284C7;
+  --chart-4: #D97706;
+  --chart-5: #7C3AED;
+  --chart-grid: #E2E8F0;
+  --chart-axis: #64748B;
+  --shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  --shadow-elevated: 0 10px 30px -12px rgba(15, 23, 42, 0.16);
+}
+
+.dark {
+  --bg-canvas: #090B10;
+  --bg-surface: #11151E;
+  --bg-elevated: #181E2B;
+  --border-subtle: #232B3B;
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --accent-primary: #6366F1;
+  --accent-primary-hover: #818CF8;
+  --accent-soft: rgba(99, 102, 241, 0.14);
+  --accent-ink: #A5B4FC;
+  --status-success: #10B981;
+  --status-success-soft: rgba(16, 185, 129, 0.14);
+  --status-success-ink: #34D399;
+  --status-warning: #F59E0B;
+  --status-warning-soft: rgba(245, 158, 11, 0.14);
+  --status-warning-ink: #FBBF24;
+  --status-danger: #F43F5E;
+  --status-danger-soft: rgba(244, 63, 94, 0.14);
+  --status-danger-ink: #FB7185;
+  --status-info: #38BDF8;
+  --status-info-soft: rgba(56, 189, 248, 0.14);
+  --status-info-ink: #38BDF8;
+  --chart-1: #818CF8;
+  --chart-2: #34D399;
+  --chart-3: #38BDF8;
+  --chart-4: #FBBF24;
+  --chart-5: #A78BFA;
+  --chart-grid: #1E2534;
+  --chart-axis: #94A3B8;
+  --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.28);
+  --shadow-elevated: 0 16px 40px -12px rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-subtle: var(--border-subtle);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-primary-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-success: var(--status-success);
+  --color-success-soft: var(--status-success-soft);
+  --color-success-ink: var(--status-success-ink);
+  --color-warning: var(--status-warning);
+  --color-warning-soft: var(--status-warning-soft);
+  --color-warning-ink: var(--status-warning-ink);
+  --color-danger: var(--status-danger);
+  --color-danger-soft: var(--status-danger-soft);
+  --color-danger-ink: var(--status-danger-ink);
+  --color-info: var(--status-info);
+  --color-info-soft: var(--status-info-soft);
+  --color-info-ink: var(--status-info-ink);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --font-sans: var(--font-inter), "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

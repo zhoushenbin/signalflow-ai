@@ -1,0 +1,288 @@
+import type { SignalSource } from '../shared/domain-types';
+
+export type DemoConnectorSource = Exclude<SignalSource, 'http_feed'>;
+
+export interface DemoSignalFixture {
+  externalId: string;
+  url: string;
+  author: string;
+  community: string;
+  title: string;
+  body: string;
+  defaultKeywords: string[];
+  defaultCompetitors: string[];
+  engagementScore: number;
+  hoursAgo: number;
+}
+
+export const CLOUDPULSE_DEMO_FIXTURES: Record<
+  DemoConnectorSource,
+  readonly DemoSignalFixture[]
+> = {
+  reddit: [
+    {
+      externalId: 'demo-reddit-cp-101',
+      url: 'https://www.reddit.com/r/devops/comments/demo101/tracegrid_tail_sampling_overage/',
+      author: 'u/platform_infra_dan',
+      community: 'r/devops',
+      title: 'TraceGrid tail-sampling add-on pushed our monthly bill past $22k',
+      body: 'We run 140 microservices on EKS with OpenTelemetry collectors. TraceGrid doubled custom metric charges after our latest release, so our SRE leadership is benchmarking two flat-pricing alternatives ahead of Q1 renewal.',
+      defaultKeywords: ['opentelemetry', 'observability bill', 'tail sampling'],
+      defaultCompetitors: ['TraceGrid'],
+      engagementScore: 86,
+      hoursAgo: 4,
+    },
+    {
+      externalId: 'demo-reddit-cp-102',
+      url: 'https://www.reddit.com/r/sre/comments/demo102/logvault_retention_policy_pain/',
+      author: 'u/oncall_maya',
+      community: 'r/sre',
+      title: 'Anyone migrated from LogVault to a predictable OTel log pipeline?',
+      body: 'Security requires 90-day structured log retention and clean RBAC separation between staging and production. LogVault charges steep rehydration fees whenever engineers run post-incident queries.',
+      defaultKeywords: ['log pipeline', 'rbac', 'incident'],
+      defaultCompetitors: ['LogVault'],
+      engagementScore: 73,
+      hoursAgo: 18,
+    },
+  ],
+  github_issues: [
+    {
+      externalId: 'demo-gh-cp-101',
+      url: 'https://github.com/open-telemetry/opentelemetry-collector/issues/98101',
+      author: 'rpatel-platform',
+      community: 'open-telemetry/opentelemetry-collector',
+      title: 'TraceGrid exporter stalls on high-cardinality k8s pod labels during rollouts',
+      body: 'During blue/green deploys emitting 95k spans/sec, the TraceGrid exporter retries indefinitely and increases collector memory pressure. Evaluating OTel-native alternatives with bounded backpressure.',
+      defaultKeywords: ['otel collector', 'high cardinality', 'span drop'],
+      defaultCompetitors: ['TraceGrid'],
+      engagementScore: 81,
+      hoursAgo: 7,
+    },
+    {
+      externalId: 'demo-gh-cp-102',
+      url: 'https://github.com/cloud-native-ops/alerting-handbook/issues/412',
+      author: 'hannah-devsec',
+      community: 'cloud-native-ops/alerting-handbook',
+      title: 'AlertStack webhook deduplication drops correlation keys across clusters',
+      body: 'Our multi-region failover drill triggered duplicate pages from AlertStack because trace IDs were stripped from payload templates. Looking for deterministic trace-to-alert routing with audit logs.',
+      defaultKeywords: ['incident paging', 'alert routing', 'audit logs'],
+      defaultCompetitors: ['AlertStack'],
+      engagementScore: 69,
+      hoursAgo: 29,
+    },
+  ],
+  hacker_news: [
+    {
+      externalId: 'demo-hn-cp-101',
+      url: 'https://news.ycombinator.com/item?id=43910101',
+      author: 'vp_eng_clearbank',
+      community: 'Hacker News',
+      title: 'Ask HN: Predictable observability vendors replacing TraceGrid + AlertStack?',
+      body: 'We are a 110-engineer B2B payments team trying to consolidate distributed tracing, logs, and on-call paging before board budget review. Interested in vendors with transparent unit pricing and SOC2 Type II.',
+      defaultKeywords: ['observability', 'incident paging', 'opentelemetry'],
+      defaultCompetitors: ['TraceGrid', 'AlertStack'],
+      engagementScore: 92,
+      hoursAgo: 6,
+    },
+    {
+      externalId: 'demo-hn-cp-102',
+      url: 'https://news.ycombinator.com/item?id=43910102',
+      author: 'sre_lead_orbit',
+      community: 'Hacker News',
+      title: 'How we cut LogVault ingest volume 60% before switching backends',
+      body: 'Dropping noisy healthcheck logs saved money temporarily, yet LogVault still hits surprising per-host surcharges on bursty autoscaling clusters. Curious what teams are running in production in 2027.',
+      defaultKeywords: ['log pipeline', 'ingest volume', 'autoscaling'],
+      defaultCompetitors: ['LogVault'],
+      engagementScore: 78,
+      hoursAgo: 31,
+    },
+  ],
+  product_hunt: [
+    {
+      externalId: 'demo-ph-cp-101',
+      url: 'https://www.producthunt.com/posts/otel-observability-buyers-guide',
+      author: 'tomas_cto_gridpay',
+      community: 'Product Hunt',
+      title: 'Shortlisting lightweight OpenTelemetry stacks after outgrowing LogVault',
+      body: 'Our Series B team wants developers debugging production latency without maintaining dedicated Elasticsearch nodes. Comparing self-hostable options that support SSO and role-based access.',
+      defaultKeywords: ['telemetry', 'developer monitoring', 'opentelemetry'],
+      defaultCompetitors: ['LogVault'],
+      engagementScore: 74,
+      hoursAgo: 12,
+    },
+    {
+      externalId: 'demo-ph-cp-102',
+      url: 'https://www.producthunt.com/posts/oncall-fatigue-benchmark',
+      author: 'nina_engmgr_verve',
+      community: 'Product Hunt',
+      title: 'Replacing AlertStack to cut false-positive night pages in half',
+      body: 'Engineers burned out after AlertStack sent 30+ alerts per upstream timeout. Evaluating unified observability platforms that tie trace anomalies directly to incident severity.',
+      defaultKeywords: ['developer monitoring', 'incident paging'],
+      defaultCompetitors: ['AlertStack'],
+      engagementScore: 67,
+      hoursAgo: 40,
+    },
+  ],
+  web_community: [
+    {
+      externalId: 'demo-web-cp-101',
+      url: 'https://discuss.cncf-community.example.com/t/moving-off-tracegrid-at-scale/8821',
+      author: 'ops_architect_lumen',
+      community: 'CNCF Community Forum',
+      title: 'RFP notes: migrating 4TB/day telemetry off TraceGrid before March renewal',
+      body: 'Procurement approved a formal bake-off for two OTel-native observability vendors. Key criteria: guaranteed ingest caps, zero surprise cardinality multipliers, and isolated multi-tenant workspaces.',
+      defaultKeywords: ['opentelemetry', 'telemetry', 'migration'],
+      defaultCompetitors: ['TraceGrid'],
+      engagementScore: 89,
+      hoursAgo: 9,
+    },
+    {
+      externalId: 'demo-web-cp-102',
+      url: 'https://devops-exchange.example.com/threads/logvault-alertstack-bundle-review/449',
+      author: 'infra_director_kestrel',
+      community: 'DevOps Exchange',
+      title: 'Lessons from consolidating LogVault logs and AlertStack routing',
+      body: 'Running two separate monitoring bills created duplicate dashboards and slow MTTR. Sharing our evaluation rubric for anyone reviewing unified telemetry stacks this quarter.',
+      defaultKeywords: ['observability', 'log pipeline', 'incident routing'],
+      defaultCompetitors: ['LogVault', 'AlertStack'],
+      engagementScore: 76,
+      hoursAgo: 26,
+    },
+  ],
+};
+
+export const METRICFORGE_DEMO_FIXTURES: Record<
+  DemoConnectorSource,
+  readonly DemoSignalFixture[]
+> = {
+  reddit: [
+    {
+      externalId: 'demo-reddit-mf-101',
+      url: 'https://www.reddit.com/r/analytics/comments/demo201/chartvortex_event_overages/',
+      author: 'u/growth_ops_claire',
+      community: 'r/analytics',
+      title: 'ChartVortex MTU overages doubled after PLG trial surge — alternatives?',
+      body: 'Our freemium workspace product jumped to 480k monthly tracked users and ChartVortex quoted an annual bump we cannot justify. Looking for warehouse-native cohort funnels on Snowflake.',
+      defaultKeywords: ['product analytics', 'cohort funnel', 'warehouse native'],
+      defaultCompetitors: ['ChartVortex'],
+      engagementScore: 84,
+      hoursAgo: 5,
+    },
+    {
+      externalId: 'demo-reddit-mf-102',
+      url: 'https://www.reddit.com/r/SaaS/comments/demo202/funneliq_retention_sync_lag/',
+      author: 'u/revops_andre',
+      community: 'r/SaaS',
+      title: 'Anyone replacing FunnelIQ because of 6-hour warehouse sync lag?',
+      body: 'Product managers need near-real-time onboarding drop-off checks after releases. FunnelIQ forces stale daily syncs unless we pay for their enterprise tier.',
+      defaultKeywords: ['retention', 'onboarding funnel', 'product analytics'],
+      defaultCompetitors: ['FunnelIQ'],
+      engagementScore: 71,
+      hoursAgo: 22,
+    },
+  ],
+  github_issues: [
+    {
+      externalId: 'demo-gh-mf-101',
+      url: 'https://github.com/data-engineering/warehouse-analytics/issues/7712',
+      author: 'dlee-data',
+      community: 'data-engineering/warehouse-analytics',
+      title: 'HeapPulse dbt connector creates duplicate user identity merges on backfill',
+      body: 'Every historical backfill double-counts enterprise trial activations in HeapPulse. Seeking a clean warehouse-native schema where SQL models remain the single source of truth.',
+      defaultKeywords: ['warehouse native', 'dbt', 'attribution'],
+      defaultCompetitors: ['HeapPulse'],
+      engagementScore: 79,
+      hoursAgo: 10,
+    },
+    {
+      externalId: 'demo-gh-mf-102',
+      url: 'https://github.com/growth-eng/experimentation-kit/issues/305',
+      author: 'sophia-analytics',
+      community: 'growth-eng/experimentation-kit',
+      title: 'ChartVortex SDK blocks strict CSP headers on enterprise customer domains',
+      body: 'Security reviews flagged inline script requirements in the ChartVortex snippet. Evaluating lightweight server-side event ingestion with clean TypeScript SDKs.',
+      defaultKeywords: ['product analytics', 'event ingestion', 'experimentation'],
+      defaultCompetitors: ['ChartVortex'],
+      engagementScore: 68,
+      hoursAgo: 35,
+    },
+  ],
+  hacker_news: [
+    {
+      externalId: 'demo-hn-mf-101',
+      url: 'https://news.ycombinator.com/item?id=43920101',
+      author: 'head_of_data_harbor',
+      community: 'Hacker News',
+      title: 'Ask HN: Best warehouse-native alternative to ChartVortex and HeapPulse?',
+      body: 'Our dbt models already live in BigQuery and syncing identical events into two SaaS analytics silos wastes $90k/year. Looking for self-serve retention reporting that business teams actually adopt.',
+      defaultKeywords: ['warehouse native', 'retention', 'product analytics'],
+      defaultCompetitors: ['ChartVortex', 'HeapPulse'],
+      engagementScore: 90,
+      hoursAgo: 8,
+    },
+    {
+      externalId: 'demo-hn-mf-102',
+      url: 'https://news.ycombinator.com/item?id=43920102',
+      author: 'growth_pm_lin',
+      community: 'Hacker News',
+      title: 'FunnelIQ vs SQL-first retention dashboards for B2B SaaS',
+      body: 'Non-technical PMs love FunnelIQ templates, but engineering spends hours reconciling mismatched ARR numbers. Hoping to find a hybrid tool with audited definitions.',
+      defaultKeywords: ['cohort funnel', 'retention', 'dashboard'],
+      defaultCompetitors: ['FunnelIQ'],
+      engagementScore: 72,
+      hoursAgo: 28,
+    },
+  ],
+  product_hunt: [
+    {
+      externalId: 'demo-ph-mf-101',
+      url: 'https://www.producthunt.com/posts/warehouse-product-analytics-2027',
+      author: 'alex_vp_growth_atlas',
+      community: 'Product Hunt',
+      title: 'Testing modern alternatives to HeapPulse for B2B PLG onboarding',
+      body: 'We want self-serve funnel exploration without waiting on data engineering tickets. HeapPulse query limits forced us to sample critical activation steps.',
+      defaultKeywords: ['product analytics', 'onboarding funnel', 'self-serve'],
+      defaultCompetitors: ['HeapPulse'],
+      engagementScore: 77,
+      hoursAgo: 14,
+    },
+    {
+      externalId: 'demo-ph-mf-102',
+      url: 'https://www.producthunt.com/posts/b2b-retention-tooling-review',
+      author: 'priya_headproduct_pulse',
+      community: 'Product Hunt',
+      title: 'Moving off FunnelIQ before our Series B board metrics revamp',
+      body: 'Need cohort retention curves tied directly to CRM expansion stages and clean CSV exports for quarterly reviews.',
+      defaultKeywords: ['retention', 'cohort funnel', 'csv export'],
+      defaultCompetitors: ['FunnelIQ'],
+      engagementScore: 66,
+      hoursAgo: 44,
+    },
+  ],
+  web_community: [
+    {
+      externalId: 'demo-web-mf-101',
+      url: 'https://locally-optimistic.example.com/t/replacing-chartvortex-with-warehouse-native/512',
+      author: 'staff_ae_ben',
+      community: 'DataOps Community Forum',
+      title: 'Vendor bake-off: replacing ChartVortex without losing self-serve adoption',
+      body: 'Comparing three warehouse-native analytics tools for our 60-person GTM and product org. Must support role-based workspace isolation and predictable monthly query budgets.',
+      defaultKeywords: ['warehouse native', 'product analytics', 'retention'],
+      defaultCompetitors: ['ChartVortex'],
+      engagementScore: 85,
+      hoursAgo: 11,
+    },
+    {
+      externalId: 'demo-web-mf-102',
+      url: 'https://revops-guild.example.com/threads/heappulse-funneliq-renewal-audit/219',
+      author: 'vp_revops_sara',
+      community: 'RevOps Guild',
+      title: 'Audit checklist before renewing HeapPulse or FunnelIQ',
+      body: 'Teams sharing how they benchmark event-volume caps, identity-resolution accuracy, and direct SQL exports prior to contract lock-in.',
+      defaultKeywords: ['cohort funnel', 'attribution', 'renewal'],
+      defaultCompetitors: ['HeapPulse', 'FunnelIQ'],
+      engagementScore: 75,
+      hoursAgo: 33,
+    },
+  ],
+};

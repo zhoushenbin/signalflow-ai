@@ -63,7 +63,7 @@
    - Light & Dark hero cover screenshots (`card4-cover-light.png`, `card4-cover-dark.png`);
    - Architecture/QA/Credits spotlight screenshot (`card4-architecture-qa.png`);
    - Short interactive walkthrough video (`card4-demo-video.mp4` or `.webm`);
-   - English Upwork Portfolio Card 4 copy draft (`portfolio-media/upwork-card4-copy.md`).
+   - English portfolio showcase copy draft (`portfolio-media/showcase-copy.md`).
 
 ---
 
