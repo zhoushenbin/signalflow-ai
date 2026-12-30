@@ -9,7 +9,7 @@
 | Step | Milestone | Coding Model | Review Model | Rounds | Verdict | Commit | Notes |
 | --- | --- | --- | --- | :---: | --- | --- | --- |
 | 4.1 | Foundation, Next.js 15 / Tailwind v4 Scaffold, Shared Primitives & Infra Configs | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | 2 | `CLEAN` | `2a4c03a` | 10/10 unit tests + PGlite Node 26 smoke pass; Round 1 caught `.dockerignore`, sanitizer whitespace, PGlite try/catch, ESLint escape |
-| 4.2 | 13-Table Drizzle Schema, SQL Migrations & Dual Storage Adapters | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
+| 4.2 | 13-Table Drizzle Schema, SQL Migrations & Dual Storage Adapters | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | 2 | `CLEAN` | `5415eca` | High-Risk Core; 31/31 unit tests (0 skips, real PGlite migrations); Round 1 fixed autocommit lock guard, sweep lock hierarchy, CoW memory tx isolation, idempotency loop & pool leak |
 | 4.3 | Tenant/RBAC, Credit Ledger, 5 Guardrails, SSRF & Queue Engine | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
 | 4.4 | Pluggable Connectors, Monitors/Analytics Services & Standalone Worker | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
 | 4.5 | Streaming AI Triage (Zero-Key + BYOK SSE), CRM State Machine & Safe Export | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
