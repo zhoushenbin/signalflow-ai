@@ -1,0 +1,20 @@
+# Step 4 — Implementation & Per-Step Review Log
+
+- **Run ID**: `2026-12-30-signalflow-mvp`
+- **Branch**: `zhoushenbin/signalflow-mvp`
+- **Locked Plan**: `docs/orca-runs/2026-12-30-signalflow-mvp/02-dev-plan.md`
+- **Locked Test Contract**: `docs/orca-runs/2026-12-30-signalflow-mvp/03-test-contract.md` (57 locked `TC-*` IDs)
+- **Maintainer**: Coordinator (single writer)
+
+| Step | Milestone | Coding Model | Review Model | Rounds | Verdict | Commit | Notes |
+| --- | --- | --- | --- | :---: | --- | --- | --- |
+| 4.1 | Foundation, Next.js 15 / Tailwind v4 Scaffold, Shared Primitives & Infra Configs | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
+| 4.2 | 13-Table Drizzle Schema, SQL Migrations & Dual Storage Adapters | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
+| 4.3 | Tenant/RBAC, Credit Ledger, 5 Guardrails, SSRF & Queue Engine | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
+| 4.4 | Pluggable Connectors, Monitors/Analytics Services & Standalone Worker | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
+| 4.5 | Streaming AI Triage (Zero-Key + BYOK SSE), CRM State Machine & Safe Export | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
+| 4.6 | Thin Next.js REST & SSE API Layer (25 Endpoints / 22 Route Files) | `gemini-4-neon` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | High-Risk Core |
+| 4.7 | UI Design System, App Shell & Pages 1–3 (`/`, `/monitors`, `/competitors`) | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
+| 4.8 | Pages 4–6 (`/triage`, `/pipeline`, `/workspace`) | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
+| 4.9 | 3-Layer Playwright Suite (UI E2E POM, API Contract & Security, AI Evals) | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
+| 4.10 | Delivery Audit, GitHub Actions CI, `README.md` & Portfolio Media Script | `gemini-helium` (`high`) | `gemini-4-neon` (`high`) | - | PENDING | - | - |
