@@ -1,5 +1,10 @@
 # SignalFlow AI
 
+[![CI — Quality, PostgreSQL 16 Integration & Playwright QA](https://github.com/zhoushenbin/signalflow-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/zhoushenbin/signalflow-ai/actions/workflows/ci.yml)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-000000?logo=vercel)](https://signalflow-ai-mocha.vercel.app)
+
+**Live Interactive Demo:** https://signalflow-ai-mocha.vercel.app *(zero login required — session-isolated dual workspaces, switchable RBAC roles, streaming AI triage & 1-click Reset Demo)*
+
 An open-auditable, multi-tenant **B2B Market Signal & Lead Triage SaaS** built for English B2B SaaS and DevTools teams. SignalFlow AI monitors public buyer-intent signals across developer communities (`Reddit`, `GitHub Issues`, `Hacker News`, `Product Hunt`, `Web Communities`, and optional safe public HTTPS feeds), runs streaming AI lead triage (Zero-Key deterministic engine or memory-only BYOK OpenAI-compatible SSE), routes qualified leads through a human-in-the-loop CRM pipeline, and enforces strict multi-tenant credit accounting on top of PostgreSQL — with **zero Redis**.
 
 ---
