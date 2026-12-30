@@ -319,7 +319,11 @@ describePg('PostgreSQL 16 Multi-Connection Concurrency Suite (TC-INT-01, TC-INT-
         skipRateLimit: true,
       }),
     ]);
-    expect([retry1, retry2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const retryFulfilled = [retry1, retry2].filter(
+      (r): r is PromiseFulfilledResult<Awaited<ReturnType<QueueEngine['retryJob']>>> =>
+        r.status === 'fulfilled',
+    );
+    expect(retryFulfilled).toHaveLength(1);
     const retryRej = [retry1, retry2].find(
       (r): r is PromiseRejectedResult => r.status === 'rejected',
     );
@@ -327,6 +331,12 @@ describePg('PostgreSQL 16 Multi-Connection Concurrency Suite (TC-INT-01, TC-INT-
       code: 'JOB_NOT_RETRYABLE',
       statusCode: 409,
     });
+    // Cancel the newly queued retry job so step (6) claims its own job deterministically
+    await engine.cancelJob(
+      DEFAULT_TENANT_ID,
+      retryFulfilled[0]!.value.newJob.id,
+      'Owner',
+    );
 
     // (5b) Promise.all([cancelJob, claimNextJob]) on fresh queued job
     // Raise MetricForge monthly cap first so we can enqueue cleanly
