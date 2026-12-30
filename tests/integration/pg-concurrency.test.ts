@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { executeIdempotent } from '@/core/credits/idempotency';
 import { RateLimiter } from '@/core/credits/rate-limit';
 import { CreditService } from '@/core/credits/service';
+import { CrmService } from '@/core/crm/service';
+import { canTransitionLeadStage } from '@/core/crm/state-machine';
 import { QueueEngine } from '@/core/queue/engine';
 import { FakeClock, formatUtcMonthPeriod } from '@/core/shared/clock';
 import {
@@ -11,6 +13,7 @@ import {
   InsufficientCreditsError,
   RateLimitedError,
   UnprocessableEntityError,
+  ValidationError,
 } from '@/core/shared/errors';
 import { createId } from '@/core/shared/ids';
 import { PostgresStorageAdapter } from '@/core/storage/postgres/adapter';
@@ -404,5 +407,60 @@ describePg('PostgreSQL 16 Multi-Connection Concurrency Suite (TC-INT-01, TC-INT-
       await adapter.listCreditLedger(DEFAULT_TENANT_ID, { entryType: 'refund' })
     ).length;
     expect(refundsAfter).toBe(refundsBefore + 1);
+
+    // (7) FIX-01: Concurrent CrmService.updateLead row-lock race (Contacted -> Booked vs Contacted -> Qualified)
+    const crmService = new CrmService(adapter, clock);
+    const createdLead = await crmService.createManualLead(
+      DEFAULT_TENANT_ID,
+      'Owner',
+      {
+        companyOrHandle: 'LockRace Corp',
+        title: 'Concurrent stage transition race target',
+        stage: 'Contacted',
+        estimatedValueUsd: 35_000,
+      },
+    );
+    const [raceBooked, raceQualified] = await Promise.allSettled([
+      crmService.updateLead(DEFAULT_TENANT_ID, createdLead.lead.id, 'Owner', {
+        stage: 'Booked',
+      }),
+      crmService.updateLead(DEFAULT_TENANT_ID, createdLead.lead.id, 'Owner', {
+        stage: 'Qualified',
+      }),
+    ]);
+
+    const succeededUpdates = [raceBooked, raceQualified].filter(
+      (r) => r.status === 'fulfilled',
+    );
+    const failedUpdates = [raceBooked, raceQualified].filter(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
+    expect(succeededUpdates).toHaveLength(1);
+    expect(failedUpdates).toHaveLength(1);
+    expect(failedUpdates[0]?.reason).toBeInstanceOf(ValidationError);
+    expect((failedUpdates[0]?.reason as ValidationError).statusCode).toBe(400);
+
+    const finalLead = (await adapter.getLeadById(
+      DEFAULT_TENANT_ID,
+      createdLead.lead.id,
+    ))!;
+    expect(['Booked', 'Qualified']).toContain(finalLead.stage);
+
+    const leadAuditLogs = await adapter.listAuditLogs(DEFAULT_TENANT_ID, {
+      entityType: 'lead',
+      entityId: createdLead.lead.id,
+    });
+    const stageChangeLogs = leadAuditLogs.filter(
+      (log) => log.action === 'stage_changed',
+    );
+    expect(stageChangeLogs).toHaveLength(1);
+    expect(stageChangeLogs[0]?.fromState).toBe('Contacted');
+    expect(stageChangeLogs[0]?.toState).toBe(finalLead.stage);
+    expect(
+      canTransitionLeadStage(
+        'Contacted',
+        stageChangeLogs[0]!.toState as 'Booked' | 'Qualified',
+      ),
+    ).toBe(true);
   });
 });

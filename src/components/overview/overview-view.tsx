@@ -76,9 +76,9 @@ function priorityBadgeVariant(priority: string): BadgeVariant {
 }
 
 function intentScoreTone(score: number): string {
-  if (score >= 85) return 'text-success bg-success-soft border-success/25';
-  if (score >= 70) return 'text-accent bg-accent-soft border-accent/25';
-  if (score >= 50) return 'text-warning bg-warning-soft border-warning/25';
+  if (score >= 85) return 'text-success-ink bg-success-soft border-success/25';
+  if (score >= 70) return 'text-accent-ink bg-accent-soft border-accent/25';
+  if (score >= 50) return 'text-warning-ink bg-warning-soft border-warning/25';
   return 'text-secondary bg-elevated border-subtle';
 }
 
@@ -218,7 +218,7 @@ export function OverviewView() {
       {error ? (
         <div
           role="alert"
-          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger"
+          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
         >
           {error}
         </div>
@@ -232,7 +232,7 @@ export function OverviewView() {
               <span className="text-xs font-medium text-secondary">
                 Active Signals
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
                 <Activity className="h-4 w-4" />
               </span>
             </div>
@@ -258,7 +258,7 @@ export function OverviewView() {
               <span className="text-xs font-medium text-secondary">
                 Qualified Leads
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-success-soft text-success">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-success-soft text-success-ink">
                 <Target className="h-4 w-4" />
               </span>
             </div>
@@ -284,7 +284,7 @@ export function OverviewView() {
               <span className="text-xs font-medium text-secondary">
                 Pipeline Value
               </span>
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-info-soft text-info">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-info-soft text-info-ink">
                 <DollarSign className="h-4 w-4" />
               </span>
             </div>
@@ -314,8 +314,8 @@ export function OverviewView() {
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-lg',
                   isLowBalance
-                    ? 'bg-warning-soft text-warning'
-                    : 'bg-accent-soft text-accent',
+                    ? 'bg-warning-soft text-warning-ink'
+                    : 'bg-accent-soft text-accent-ink',
                 )}
               >
                 <Coins className="h-4 w-4" />
@@ -662,7 +662,9 @@ export function OverviewView() {
                         </td>
                         <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
                           <Button variant="subtle" size="xs" asChild>
-                            <Link href="/triage">
+                            <Link
+                              href={`/triage?signalId=${encodeURIComponent(sig.signalId)}`}
+                            >
                               Triage
                               <ArrowRight className="h-3 w-3" />
                             </Link>

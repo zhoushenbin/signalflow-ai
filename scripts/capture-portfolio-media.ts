@@ -2,7 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from '@playwright/test';
 
 const BASE_URL = 'http://127.0.0.1:3101';
 const HEALTH_URL = `${BASE_URL}/api/health`;
@@ -54,6 +60,7 @@ async function waitForServer(timeoutMs = 60_000): Promise<void> {
 function startServer(): ChildProcess {
   const child = spawn('npm', ['run', 'start'], {
     cwd: process.cwd(),
+    detached: process.platform !== 'win32',
     env: {
       ...process.env,
       PORT: '3101',
@@ -73,13 +80,27 @@ function startServer(): ChildProcess {
   return child;
 }
 
+function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    if (process.platform !== 'win32' && typeof child.pid === 'number') {
+      process.kill(-child.pid, signal);
+    } else {
+      child.kill(signal);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+      throw err;
+    }
+  }
+}
+
 async function stopServer(child: ChildProcess | null): Promise<void> {
   if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
+  signalProcessGroup(child, 'SIGTERM');
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
       if (child.exitCode === null) {
-        child.kill('SIGKILL');
+        signalProcessGroup(child, 'SIGKILL');
       }
       resolve();
     }, 5_000);
@@ -428,10 +449,19 @@ async function captureDemoVideoViaScreencast(
   const captured: Array<{ file: string; tsMs: number }> = [];
   let frameIndex = 0;
   let pendingWrites: Promise<void>[] = [];
+  let cdp: CDPSession | null = null;
+  let screencastActive = false;
+  let onScreencastFrame:
+    | ((event: {
+        data: string;
+        metadata?: { timestamp?: number };
+        sessionId: number;
+      }) => void)
+    | null = null;
   try {
     const page = await context.newPage();
-    const cdp = await context.newCDPSession(page);
-    cdp.on('Page.screencastFrame', (event) => {
+    cdp = await context.newCDPSession(page);
+    onScreencastFrame = (event) => {
       const idx = frameIndex++;
       const filename = path.join(framesDir, `frame-${String(idx).padStart(5, '0')}.jpg`);
       const tsMs = typeof event.metadata?.timestamp === 'number'
@@ -440,8 +470,9 @@ async function captureDemoVideoViaScreencast(
       const buf = Buffer.from(event.data, 'base64');
       captured.push({ file: filename, tsMs });
       pendingWrites.push(fs.writeFile(filename, buf));
-      void cdp.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => {});
-    });
+      void cdp?.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => {});
+    };
+    cdp.on('Page.screencastFrame', onScreencastFrame);
     await cdp.send('Page.startScreencast', {
       format: 'jpeg',
       quality: 88,
@@ -449,9 +480,11 @@ async function captureDemoVideoViaScreencast(
       maxHeight: 720,
       everyNthFrame: 1,
     });
+    screencastActive = true;
 
     await runDemoWalkthrough(page);
     await cdp.send('Page.stopScreencast').catch(() => {});
+    screencastActive = false;
     await Promise.all(pendingWrites);
 
     if (captured.length < 2) {
@@ -467,6 +500,13 @@ async function captureDemoVideoViaScreencast(
       `[media] Saved demo video via CDP screencast + ffmpeg: card4-demo-video.mp4 (${captured.length} frames, 1280x720 H.264)`,
     );
   } finally {
+    if (cdp && onScreencastFrame) {
+      cdp.off('Page.screencastFrame', onScreencastFrame);
+    }
+    if (cdp && screencastActive) {
+      await cdp.send('Page.stopScreencast').catch(() => {});
+    }
+    await Promise.allSettled(pendingWrites);
     pendingWrites = [];
     await context.close();
     await fs.rm(framesDir, { recursive: true, force: true });

@@ -44,8 +44,8 @@ import { ClientChartContainer } from '@/components/ui/client-chart-container';
 import { Skeleton } from '@/components/ui/skeleton';
 
 function velocityTone(delta: number): string {
-  if (delta > 0) return 'text-danger bg-danger-soft border-danger/25';
-  if (delta < 0) return 'text-success bg-success-soft border-success/25';
+  if (delta > 0) return 'text-danger-ink bg-danger-soft border-danger/25';
+  if (delta < 0) return 'text-success-ink bg-success-soft border-success/25';
   return 'text-secondary bg-elevated border-subtle';
 }
 
@@ -153,7 +153,7 @@ export function CompetitorsView() {
       {error ? (
         <div
           role="alert"
-          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger"
+          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
         >
           {error}
         </div>
@@ -190,7 +190,7 @@ export function CompetitorsView() {
                 <CardHeader className="pb-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent-ink">
                         <Crosshair className="h-4 w-4" />
                       </span>
                       <div className="min-w-0">

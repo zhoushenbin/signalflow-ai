@@ -142,7 +142,8 @@ export function WorkspaceView() {
   const [loadingCredits, setLoadingCredits] = useState(true);
   const [loadingLedger, setLoadingLedger] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [creditsError, setCreditsError] = useState<string | null>(null);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
 
   // Owner-only guardrail form state
   const [monthlyCapInput, setMonthlyCapInput] = useState('');
@@ -201,7 +202,7 @@ export function WorkspaceView() {
       setPerRunCapInput(String(res.perRunCreditCap));
       setRateLimitInput(String(res.rateLimitPerMinute));
       setAllowHttpFeedInput(res.allowHttpFeed);
-      setError(null);
+      setCreditsError(null);
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -209,7 +210,7 @@ export function WorkspaceView() {
       ) {
         return;
       }
-      setError(
+      setCreditsError(
         err instanceof ApiError
           ? err.message
           : 'Unable to load workspace credit summary.',
@@ -248,6 +249,7 @@ export function WorkspaceView() {
         return;
       }
       setLedger(res);
+      setLedgerError(null);
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -255,7 +257,7 @@ export function WorkspaceView() {
       ) {
         return;
       }
-      setError(
+      setLedgerError(
         err instanceof ApiError
           ? err.message
           : 'Unable to load credit ledger.',
@@ -272,6 +274,7 @@ export function WorkspaceView() {
 
   useEffect(() => {
     if (!isReady) return;
+    setCreditsError(null);
     setSettingsMessage(null);
     setSettingsError(null);
     void loadCredits();
@@ -282,6 +285,7 @@ export function WorkspaceView() {
 
   useEffect(() => {
     if (!isReady) return;
+    setLedgerError(null);
     setLoadingLedger(true);
     void loadLedger(ledgerFilter);
     return () => {
@@ -485,12 +489,12 @@ export function WorkspaceView() {
         </Button>
       </div>
 
-      {error ? (
+      {creditsError ? (
         <div
           role="alert"
-          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger"
+          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
         >
-          {error}
+          {creditsError}
         </div>
       ) : null}
 
@@ -645,7 +649,7 @@ export function WorkspaceView() {
             {!isOwner ? (
               <div
                 data-testid="settings-owner-only-notice"
-                className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/50 px-3 py-2.5 text-xs text-warning"
+                className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft/50 px-3 py-2.5 text-xs text-warning-ink"
               >
                 <Lock className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
@@ -777,7 +781,7 @@ export function WorkspaceView() {
             </div>
           </CardHeader>
           <CardContent className="space-y-3.5">
-            <div className="rounded-lg border border-info/30 bg-info-soft/50 px-3 py-2 text-[11px] text-info leading-relaxed">
+            <div className="rounded-lg border border-info/30 bg-info-soft/50 px-3 py-2 text-[11px] text-info-ink leading-relaxed">
               Held in browser tab memory only — never stored on disk, database, or server logs.
             </div>
 
@@ -938,6 +942,33 @@ export function WorkspaceView() {
                       <Skeleton className="h-24 w-full" />
                     </td>
                   </tr>
+                ) : ledgerError ? (
+                  <tr>
+                    <td colSpan={8} className="p-5">
+                      <div
+                        data-testid="ledger-error-banner"
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
+                      >
+                        <span className="flex items-center gap-2">
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          <span>{ledgerError}</span>
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => {
+                            setLedgerError(null);
+                            setLoadingLedger(true);
+                            void loadLedger(ledgerFilter);
+                          }}
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Retry
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
                 ) : (ledger?.entries.length ?? 0) === 0 ? (
                   <tr>
                     <td
@@ -1052,7 +1083,7 @@ export function WorkspaceView() {
                           <td key={role} className="py-2 px-3 text-center">
                             {allowed ? (
                               <span
-                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-success-soft text-success"
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-success-soft text-success-ink"
                                 aria-label={`${role} allowed`}
                               >
                                 <Check className="h-3 w-3" />

@@ -51,7 +51,7 @@ while IFS= read -r f; do
   hits="$(grep -nE "${SECRET_RE}" "${f}" 2>/dev/null || true)"
   if [ -n "${hits}" ]; then
     if printf '%s\n' "${f}" | grep -qE '^tests/'; then
-      hits="$(printf '%s\n' "${hits}" | grep -vE 'sk-(test|fake)-[A-Za-z0-9_-]+|test-placeholder' || true)"
+      hits="$(printf '%s\n' "${hits}" | sed -E 's/sk-(test|fake)-[A-Za-z0-9_-]+//g; s/[A-Za-z0-9_-]*test-placeholder[A-Za-z0-9_-]*//g' | grep -E "${SECRET_RE}" || true)"
     fi
     if [ -n "${hits}" ]; then
       SECRET_HITS="${SECRET_HITS}${f}:"$'\n'"${hits}"$'\n'
@@ -86,13 +86,13 @@ fi
 # ---------------------------------------------------------------------------
 # Check 3: Local proxy hardcoding
 # ---------------------------------------------------------------------------
-PROXY_RE='(127\.0\.0\.1:(7890|7891|1080|8080|8118)|HTTP_PROXY=|HTTPS_PROXY=|ALL_PROXY=)'
+PROXY_RE='(127\.0\.0\.1|localhost|\[::1\]):(7890|7891|1080|8080|8118)|(http|https|all)_proxy='
 PROXY_HITS=""
 while IFS= read -r f; do
   [ "${f}" = "${AUDIT_SELF}" ] && continue
   case "${f}" in
-    src/*|scripts/*|.github/*|.env.example|docker-compose.yml|Dockerfile|orca.yaml)
-      hits="$(grep -nE "${PROXY_RE}" "${f}" 2>/dev/null || true)"
+    src/*|tests/*|scripts/*|.github/*|.env.example|docker-compose.yml|Dockerfile|orca.yaml|package.json|*.config.*|tsconfig.json)
+      hits="$(grep -inE "${PROXY_RE}" "${f}" 2>/dev/null || true)"
       if [ -n "${hits}" ]; then
         PROXY_HITS="${PROXY_HITS}${f}:"$'\n'"${hits}"$'\n'
       fi
@@ -132,13 +132,14 @@ fi
 DECOUPLE_HITS=""
 IMPORT_NEXT_REACT_RE='(from|import)[[:space:]]*['"'"'"](next(/|['"'"'"])|react(-dom)?(/|['"'"'"])|@/(app|components|lib)(/|['"'"'"]))'
 IMPORT_REL_ESCAPE_RE='(from|import)[[:space:]]*['"'"'"]\.\./([^'"'"'"]*/)?(app|components|lib)(/|['"'"'"])'
+DYNAMIC_IMPORT_BAD_RE='import\([[:space:]]*['"'"'"](next(/|['"'"'"])|react(-dom)?(/|['"'"'"])|@/(app|components|lib)(/|['"'"'"])|\.\./([^'"'"'"]*/)?(app|components|lib)(/|['"'"'"]))'
 REQUIRE_BAD_RE='require\([[:space:]]*['"'"'"](next(/|['"'"'"])|react(-dom)?(/|['"'"'"])|@/(app|components|lib)(/|['"'"'"])|\.\./([^'"'"'"]*/)?(app|components|lib)(/|['"'"'"]))'
 PGLITE_RE='(@electric-sql/pglite|drizzle-orm/pglite)'
 
 while IFS= read -r f; do
   case "${f}" in
     src/core/*|src/worker/*)
-      hits="$(grep -nE "${IMPORT_NEXT_REACT_RE}|${IMPORT_REL_ESCAPE_RE}|${REQUIRE_BAD_RE}" "${f}" 2>/dev/null || true)"
+      hits="$(grep -nE "${IMPORT_NEXT_REACT_RE}|${IMPORT_REL_ESCAPE_RE}|${DYNAMIC_IMPORT_BAD_RE}|${REQUIRE_BAD_RE}" "${f}" 2>/dev/null || true)"
       if [ -n "${hits}" ]; then
         DECOUPLE_HITS="${DECOUPLE_HITS}${f}:"$'\n'"${hits}"$'\n'
       fi
@@ -242,7 +243,7 @@ if [ ! -f ".env.example" ]; then
 else
   ENV_EX_HITS=""
   s_hits="$(grep -nE "${SECRET_RE}" ".env.example" 2>/dev/null || true)"
-  p_hits="$(grep -nE "${PROXY_RE}" ".env.example" 2>/dev/null || true)"
+  p_hits="$(grep -inE "${PROXY_RE}" ".env.example" 2>/dev/null || true)"
   [ -n "${s_hits}" ] && ENV_EX_HITS="${ENV_EX_HITS}secrets:"$'\n'"${s_hits}"$'\n'
   [ -n "${p_hits}" ] && ENV_EX_HITS="${ENV_EX_HITS}proxies:"$'\n'"${p_hits}"$'\n'
   if [ -z "${ENV_EX_HITS}" ]; then
@@ -259,7 +260,7 @@ STORAGE_RE='\b(localStorage|sessionStorage|document\.cookie|indexedDB)\b'
 STORAGE_HITS=""
 while IFS= read -r f; do
   case "${f}" in
-    src/lib/client/byok-context.tsx|src/components/workspace/*|src/components/triage/*)
+    src/*)
       hits="$(grep -nE "${STORAGE_RE}" "${f}" 2>/dev/null || true)"
       if [ -n "${hits}" ]; then
         STORAGE_HITS="${STORAGE_HITS}${f}:"$'\n'"${hits}"$'\n'
@@ -268,9 +269,9 @@ while IFS= read -r f; do
   esac
 done < "${TMP_FILES}"
 if [ -z "${STORAGE_HITS}" ]; then
-  pass_check "Check 9: BYOK Web Storage ban clean (memory-only confirmed)"
+  pass_check "Check 9: BYOK Web Storage ban clean across all src/ files (memory-only confirmed)"
 else
-  fail_check "Check 9: Forbidden browser storage API in BYOK/workspace/triage UI" "${STORAGE_HITS}"
+  fail_check "Check 9: Forbidden browser storage API in src/" "${STORAGE_HITS}"
 fi
 
 # ---------------------------------------------------------------------------

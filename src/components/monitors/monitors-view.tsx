@@ -466,15 +466,21 @@ export function MonitorsView({ initialStatus = 'all' }: MonitorsViewProps) {
     setBusyJobIds((prev) => ({ ...prev, [job.id]: true }));
     setBannerError(null);
     try {
-      const res = await apiFetch<{ job: JobDto; creditRefunded: number }>(
-        `/api/jobs/${job.id}/cancel`,
-        { method: 'POST' },
-      );
+      const res = await apiFetch<{
+        job: JobDto;
+        creditRefunded: boolean;
+        refundedCredits?: number;
+      }>(`/api/jobs/${job.id}/cancel`, { method: 'POST' });
       if (capturedVersion !== sessionVersionRef.current) return;
       setJobs((prev) => prev.map((j) => (j.id === job.id ? res.job : j)));
-      setBannerSuccess(
-        `Canceled ${shortenId(job.id)} · refunded ${res.creditRefunded} credits.`,
-      );
+      if (res.creditRefunded) {
+        const refunded = res.refundedCredits ?? res.job.creditCost;
+        setBannerSuccess(
+          `Canceled ${shortenId(job.id)} · refunded ${refunded} ${refunded === 1 ? 'credit' : 'credits'}.`,
+        );
+      } else {
+        setBannerSuccess(`Canceled ${shortenId(job.id)}.`);
+      }
       await refreshSession();
     } catch (err) {
       if (capturedVersion !== sessionVersionRef.current) return;
@@ -590,7 +596,7 @@ export function MonitorsView({ initialStatus = 'all' }: MonitorsViewProps) {
       {bannerError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger"
+          className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
         >
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>{bannerError}</span>
@@ -600,7 +606,7 @@ export function MonitorsView({ initialStatus = 'all' }: MonitorsViewProps) {
       {bannerSuccess ? (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-lg border border-success/30 bg-success-soft px-4 py-3 text-xs text-success"
+          className="flex items-start gap-2 rounded-lg border border-success/30 bg-success-soft px-4 py-3 text-xs text-success-ink"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
           <span>{bannerSuccess}</span>
@@ -957,7 +963,7 @@ export function MonitorsView({ initialStatus = 'all' }: MonitorsViewProps) {
             {formError ? (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger"
+                className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger-ink"
               >
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{formError}</span>

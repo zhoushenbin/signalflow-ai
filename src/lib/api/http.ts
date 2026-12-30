@@ -176,6 +176,19 @@ export function assertSameOrigin(request: Request): void {
 
   const rawOrigin = request.headers.get('origin');
   if (rawOrigin === null) {
+    const rawFetchSite = request.headers.get('sec-fetch-site');
+    if (rawFetchSite !== null) {
+      const normalizedFetchSite = rawFetchSite.trim().toLowerCase();
+      if (
+        normalizedFetchSite !== 'same-origin' &&
+        normalizedFetchSite !== 'none'
+      ) {
+        throw new ForbiddenError(
+          'Cross-site mutating request is not permitted.',
+          { reason: 'CROSS_SITE_FETCH_METADATA' },
+        );
+      }
+    }
     return;
   }
 

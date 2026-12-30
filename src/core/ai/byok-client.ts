@@ -3,7 +3,12 @@ import {
   UpstreamError,
   ValidationError,
 } from '../shared/errors';
-import { sanitizeText, sanitizeValue } from '../shared/sanitizer';
+import {
+  expandSecretVariants,
+  getMaxSecretVariantLength,
+  sanitizeText,
+  sanitizeValue,
+} from '../shared/sanitizer';
 import {
   safeFetch,
   validateExternalUrl,
@@ -21,6 +26,10 @@ export const DEFAULT_BYOK_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_BYOK_MODEL = 'gpt-4o-mini';
 export const BYOK_TIMEOUT_MS = 20_000;
 export const BYOK_MAX_BYTES = 256 * 1024; // 256 KiB cumulative cap
+export const MAX_BYOK_API_KEY_LENGTH = 512;
+
+const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
+const SAFE_UPSTREAM_CODE_REGEX = /^[A-Za-z0-9_.-]{1,64}$/;
 
 export interface ByokConfig {
   apiKey?: string;
@@ -73,6 +82,21 @@ export async function validateByokConfig(
   dnsLookup?: DnsLookupFn,
 ): Promise<ValidatedByokRequestConfig | null> {
   const rawApiKey = config.apiKey ?? '';
+  if (rawApiKey.length > 0) {
+    if (CONTROL_CHAR_REGEX.test(rawApiKey)) {
+      throw new ValidationError(
+        'x-byok-api-key must not contain control characters.',
+        { field: 'x-byok-api-key' },
+      );
+    }
+    if (rawApiKey.length > MAX_BYOK_API_KEY_LENGTH) {
+      throw new ValidationError(
+        `x-byok-api-key must be at most ${MAX_BYOK_API_KEY_LENGTH} characters.`,
+        { field: 'x-byok-api-key', maxLength: MAX_BYOK_API_KEY_LENGTH },
+      );
+    }
+  }
+
   const trimmedApiKey = rawApiKey.trim();
   const hasApiKey = trimmedApiKey.length > 0;
 
@@ -223,6 +247,172 @@ function createAbortError(abortSignal?: AbortSignal): Error {
   return err;
 }
 
+function hasSecretPrefixOverlap(
+  candidate: string,
+  secrets: readonly string[],
+): boolean {
+  const lower = candidate.toLowerCase();
+  if (
+    lower.startsWith('sk-') ||
+    lower.startsWith('gsk_') ||
+    candidate.startsWith('AIza')
+  ) {
+    return true;
+  }
+  for (const raw of secrets) {
+    const trimmed = raw.trim();
+    if (trimmed.length < 4) continue;
+    const prefix4 = trimmed.slice(0, 4);
+    if (candidate.includes(prefix4) || trimmed.includes(candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function adjustCutForSurrogate(text: string, cut: number): number {
+  if (cut <= 0 || cut >= text.length) {
+    return cut;
+  }
+  const prev = text.charCodeAt(cut - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) {
+    return cut - 1;
+  }
+  return cut;
+}
+
+function adjustCutForRedactedToken(text: string, cut: number): number {
+  const token = '[REDACTED]';
+  const windowStart = Math.max(0, cut - token.length + 1);
+  const windowEnd = Math.min(text.length, cut + token.length - 1);
+  const idx = text.indexOf(token, windowStart);
+  if (idx !== -1 && idx < cut && idx + token.length > cut && idx < windowEnd) {
+    return idx;
+  }
+  return cut;
+}
+
+const MASKED_DELIM_REGEX = /[\s"',;}\]]/;
+const PARTIAL_BEARER_REGEX = /^bearer\s+\S*$/i;
+const PARTIAL_SK_REGEX = /^sk-[A-Za-z0-9_*•.-]*$/;
+const PARTIAL_GSK_REGEX = /^gsk_[A-Za-z0-9_*•.-]*$/;
+const PARTIAL_AIZA_REGEX = /^AIza[A-Za-z0-9_*•.-]*$/;
+const PARTIAL_URI_USERINFO_REGEX = /^[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]*$/i;
+
+function isPotentialSecretOrCredentialSuffix(
+  suffix: string,
+  variants: readonly string[],
+  trimmedSecrets: readonly string[],
+): boolean {
+  for (const variant of variants) {
+    if (suffix.length <= variant.length && variant.startsWith(suffix)) {
+      return true;
+    }
+  }
+
+  for (const secret of trimmedSecrets) {
+    if (
+      secret.length >= 8 &&
+      suffix.startsWith(secret.slice(0, 4)) &&
+      !MASKED_DELIM_REGEX.test(suffix)
+    ) {
+      return true;
+    }
+  }
+
+  const lower = suffix.toLowerCase();
+  if (
+    (lower.length <= 7 && 'bearer '.startsWith(lower)) ||
+    PARTIAL_BEARER_REGEX.test(suffix)
+  ) {
+    return true;
+  }
+
+  if (
+    (suffix.length <= 3 && 'sk-'.startsWith(suffix)) ||
+    PARTIAL_SK_REGEX.test(suffix) ||
+    (suffix.length <= 4 && 'gsk_'.startsWith(suffix)) ||
+    PARTIAL_GSK_REGEX.test(suffix) ||
+    (suffix.length <= 4 && 'AIza'.startsWith(suffix)) ||
+    PARTIAL_AIZA_REGEX.test(suffix)
+  ) {
+    return true;
+  }
+
+  if (
+    suffix === ':' ||
+    suffix === ':/' ||
+    PARTIAL_URI_USERINFO_REGEX.test(suffix)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function takeSafeReasoningChunk(
+  pending: string,
+  secrets: readonly string[],
+  holdbackChars: number,
+  flushAll: boolean,
+): { emit: string; remaining: string } {
+  if (pending.length === 0) {
+    return { emit: '', remaining: '' };
+  }
+  if (flushAll) {
+    return { emit: sanitizeText(pending, secrets), remaining: '' };
+  }
+
+  const variants = expandSecretVariants(secrets);
+  const trimmedSecrets = secrets
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 8);
+
+  const scanStart = Math.max(0, pending.length - holdbackChars);
+  let safeEnd = pending.length;
+  for (let i = scanStart; i < pending.length; i += 1) {
+    const suffix = pending.slice(i);
+    if (isPotentialSecretOrCredentialSuffix(suffix, variants, trimmedSecrets)) {
+      safeEnd = i;
+      break;
+    }
+  }
+
+  safeEnd = adjustCutForSurrogate(pending, safeEnd);
+
+  if (safeEnd > 0) {
+    const prefixRaw = pending.slice(0, safeEnd);
+    const tailRaw = pending.slice(safeEnd);
+    const sanitizedFull = sanitizeText(pending, secrets);
+    const sanitizedPrefix = sanitizeText(prefixRaw, secrets);
+    const sanitizedTail = sanitizeText(tailRaw, secrets);
+
+    if (sanitizedPrefix + sanitizedTail === sanitizedFull) {
+      return { emit: sanitizedPrefix, remaining: tailRaw };
+    }
+  }
+
+  // Fallback bound if a huge partial token keeps the buffer above 2 * holdbackChars.
+  if (pending.length <= holdbackChars * 2) {
+    return { emit: '', remaining: pending };
+  }
+
+  const sanitizedFull = sanitizeText(pending, secrets);
+  let safeCut = sanitizedFull.length - holdbackChars;
+  if (safeCut <= 0) {
+    return { emit: '', remaining: pending };
+  }
+  safeCut = adjustCutForRedactedToken(sanitizedFull, safeCut);
+  safeCut = adjustCutForSurrogate(sanitizedFull, safeCut);
+  if (safeCut <= 0) {
+    return { emit: '', remaining: pending };
+  }
+  return {
+    emit: sanitizedFull.slice(0, safeCut),
+    remaining: sanitizedFull.slice(safeCut),
+  };
+}
+
 function scrubByokError(error: unknown, secrets: readonly string[]): Error {
   if (error instanceof UnprocessableEntityError) {
     return new UnprocessableEntityError(
@@ -308,20 +498,38 @@ export async function* streamByokTriage(
   }
 
   if (response.status < 200 || response.status >= 300) {
-    let snippet = '';
+    let safeCode: string | null = null;
     try {
       const rawErrBody = await response.text();
-      snippet = sanitizeText(rawErrBody, secrets).slice(0, 300);
+      const parsed = JSON.parse(rawErrBody) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const errObj = (parsed as { error?: unknown }).error;
+        if (errObj && typeof errObj === 'object' && !Array.isArray(errObj)) {
+          const rawCandidate =
+            typeof (errObj as { code?: unknown }).code === 'string'
+              ? (errObj as { code: string }).code
+              : typeof (errObj as { type?: unknown }).type === 'string'
+                ? (errObj as { type: string }).type
+                : null;
+          if (
+            rawCandidate !== null &&
+            SAFE_UPSTREAM_CODE_REGEX.test(rawCandidate) &&
+            sanitizeText(rawCandidate, secrets) === rawCandidate &&
+            !hasSecretPrefixOverlap(rawCandidate, secrets)
+          ) {
+            safeCode = rawCandidate;
+          }
+        }
+      }
     } catch {
       await response.cancel().catch(() => {});
     }
-    const suffix = snippet.length > 0 ? ` ${snippet}` : '';
     throw new UpstreamError(
-      sanitizeText(
-        `BYOK upstream provider returned HTTP ${response.status}.${suffix}`,
-        secrets,
-      ),
-      { status: response.status },
+      `BYOK upstream provider returned HTTP ${response.status}${safeCode ? ` (${safeCode})` : ''}.`,
+      {
+        status: response.status,
+        ...(safeCode ? { upstreamCode: safeCode } : {}),
+      },
     );
   }
 
@@ -371,7 +579,9 @@ export async function* streamByokTriage(
     } else {
       const reader = response.body.getReader();
       const decoder = new TextDecoder('utf-8');
+      const holdbackChars = Math.max(96, getMaxSecretVariantLength(secrets) + 16);
       let buffer = '';
+      let pendingReasoning = '';
       let sawDone = false;
 
       try {
@@ -417,10 +627,20 @@ export async function* streamByokTriage(
             const deltaText = extractDeltaFromOpenAiChunk(parsedFrame);
             if (deltaText.length > 0) {
               accumulatedContent += deltaText;
-              yield {
-                channel: 'reasoning',
-                text: sanitizeText(deltaText, secrets),
-              };
+              pendingReasoning += deltaText;
+              const nextChunk = takeSafeReasoningChunk(
+                pendingReasoning,
+                secrets,
+                holdbackChars,
+                false,
+              );
+              pendingReasoning = nextChunk.remaining;
+              if (nextChunk.emit.length > 0) {
+                yield {
+                  channel: 'reasoning',
+                  text: nextChunk.emit,
+                };
+              }
             }
           }
         }
@@ -440,12 +660,37 @@ export async function* streamByokTriage(
             const deltaText = extractDeltaFromOpenAiChunk(parsedFrame);
             if (deltaText.length > 0) {
               accumulatedContent += deltaText;
-              yield {
-                channel: 'reasoning',
-                text: sanitizeText(deltaText, secrets),
-              };
+              pendingReasoning += deltaText;
+              const nextChunk = takeSafeReasoningChunk(
+                pendingReasoning,
+                secrets,
+                holdbackChars,
+                false,
+              );
+              pendingReasoning = nextChunk.remaining;
+              if (nextChunk.emit.length > 0) {
+                yield {
+                  channel: 'reasoning',
+                  text: nextChunk.emit,
+                };
+              }
             }
           }
+        }
+
+        // Flush remaining holdback buffer cleanly before final JSON parsing.
+        const flushed = takeSafeReasoningChunk(
+          pendingReasoning,
+          secrets,
+          holdbackChars,
+          true,
+        );
+        pendingReasoning = flushed.remaining;
+        if (flushed.emit.length > 0) {
+          yield {
+            channel: 'reasoning',
+            text: flushed.emit,
+          };
         }
       } finally {
         reader.releaseLock();

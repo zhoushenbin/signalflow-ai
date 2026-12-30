@@ -625,7 +625,7 @@ export class CrmService {
     }
 
     return this.storage.runInTransaction(async (tx) => {
-      const existing = await tx.getLeadById(tenantId, leadId);
+      const existing = await tx.lockLeadRow(tenantId, leadId);
       if (!existing) {
         throw new NotFoundError('CRM lead not found in active workspace.', {
           leadId,

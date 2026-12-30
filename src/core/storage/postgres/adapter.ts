@@ -800,6 +800,31 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
     });
   }
 
+  async pruneExpiredIdempotencyKeys(params: {
+    now: Date;
+    limit?: number;
+  }): Promise<number> {
+    const limit = Math.max(1, Math.floor(params.limit ?? 500));
+    return withPgErrorMapping(async () => {
+      const result = await this.db.execute(sql`
+        WITH doomed AS (
+          SELECT tenant_id, scope, key
+          FROM idempotency_keys
+          WHERE expires_at <= ${params.now}
+          ORDER BY expires_at ASC
+          LIMIT ${limit}
+        )
+        DELETE FROM idempotency_keys AS ik
+        USING doomed
+        WHERE ik.tenant_id = doomed.tenant_id
+          AND ik.scope = doomed.scope
+          AND ik.key = doomed.key
+        RETURNING ik.key
+      `);
+      return Array.isArray(result.rows) ? result.rows.length : 0;
+    });
+  }
+
   async recordRateLimitHitAndCount(
     params: RateLimitCheckParams,
   ): Promise<RateLimitCheckResult> {
@@ -829,9 +854,10 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
         .orderBy(asc(rateLimitHits.createdAt));
 
       if (activeHits.length >= params.limit) {
-        const oldest = activeHits[0]!;
+        const blockingHit = activeHits[activeHits.length - params.limit]!;
         const maxWindowSec = Math.max(1, Math.ceil(params.windowMs / 1000));
-        const waitMs = oldest.createdAt.getTime() + params.windowMs - params.now.getTime();
+        const waitMs =
+          blockingHit.createdAt.getTime() + params.windowMs - params.now.getTime();
         const retryAfterSeconds = Math.max(
           1,
           Math.min(maxWindowSec, Math.ceil(waitMs / 1000)),
@@ -1026,6 +1052,18 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
       return baseQuery.offset(filter.offset);
     }
     return baseQuery;
+  }
+
+  async listLatestJobPerMonitor(tenantId: string): Promise<JobRecord[]> {
+    return this.db
+      .selectDistinctOn([jobQueue.monitorId])
+      .from(jobQueue)
+      .where(and(eq(jobQueue.tenantId, tenantId), isNotNull(jobQueue.monitorId)))
+      .orderBy(
+        asc(jobQueue.monitorId),
+        desc(jobQueue.createdAt),
+        desc(jobQueue.id),
+      );
   }
 
   async claimNextQueuedJobRow(params: {
@@ -1483,6 +1521,16 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
     return rows[0] ?? null;
   }
 
+  async lockLeadRow(tenantId: string, leadId: string): Promise<CrmLeadRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(crmLeads)
+      .where(and(eq(crmLeads.tenantId, tenantId), eq(crmLeads.id, leadId)))
+      .for('update')
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
   async getLeadBySignalId(
     tenantId: string,
     signalId: string,
@@ -1504,6 +1552,12 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
     if (filter.stage !== undefined) {
       conditions.push(eq(crmLeads.stage, filter.stage));
     }
+    if (filter.signalIds !== undefined) {
+      if (filter.signalIds.length === 0) {
+        return [];
+      }
+      conditions.push(inArray(crmLeads.signalId, filter.signalIds));
+    }
     if (filter.q !== undefined && filter.q.trim().length > 0) {
       const pattern = `%${escapeLikePattern(filter.q.trim())}%`;
       conditions.push(
@@ -1518,7 +1572,16 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
         .from(crmLeads)
         .leftJoin(
           aiTriages,
-          and(eq(aiTriages.id, crmLeads.triageId), eq(aiTriages.tenantId, tenantId)),
+          and(
+            eq(aiTriages.tenantId, tenantId),
+            or(
+              eq(aiTriages.id, crmLeads.triageId),
+              and(
+                isNull(crmLeads.triageId),
+                eq(aiTriages.signalId, crmLeads.signalId),
+              ),
+            ),
+          ),
         )
         .where(and(...conditions))
         .orderBy(desc(crmLeads.updatedAt), desc(crmLeads.id));
@@ -1591,15 +1654,20 @@ class PostgresUnitOfWork implements TransactionalUnitOfWork {
     tenantId: string,
     signalId: string,
     updatedAt: Date,
+    triageId?: string,
   ): Promise<CrmLeadRecord | null> {
+    const values: Partial<typeof crmLeads.$inferInsert> = {
+      approvedReplySnapshot: null,
+      replyApprovedAt: null,
+      replyCopiedAt: null,
+      updatedAt,
+    };
+    if (triageId !== undefined) {
+      values.triageId = triageId;
+    }
     const rows = await this.db
       .update(crmLeads)
-      .set({
-        approvedReplySnapshot: null,
-        replyApprovedAt: null,
-        replyCopiedAt: null,
-        updatedAt,
-      })
+      .set(values)
       .where(and(eq(crmLeads.tenantId, tenantId), eq(crmLeads.signalId, signalId)))
       .returning();
     return rows[0] ?? null;
@@ -1753,6 +1821,27 @@ export class PostgresStorageAdapter implements StorageAdapter {
     params: SweepExpiredReservationsParams,
   ): Promise<SweepExpiredReservationsResult> {
     if (params.tenantId !== undefined) {
+      const hasExpired = await this.db
+        .select({ id: creditReservations.id })
+        .from(creditReservations)
+        .where(
+          and(
+            eq(creditReservations.tenantId, params.tenantId),
+            eq(creditReservations.status, 'reserved'),
+            isNotNull(creditReservations.expiresAt),
+            lte(creditReservations.expiresAt, params.now),
+          ),
+        )
+        .limit(1);
+
+      if (hasExpired.length === 0) {
+        return {
+          refundedCount: 0,
+          refundedReservationIds: [],
+          totalCreditsRefunded: 0,
+        };
+      }
+
       return this.runInTransaction((tx) => tx.sweepExpiredReservations(params));
     }
 
@@ -1884,6 +1973,12 @@ export class PostgresStorageAdapter implements StorageAdapter {
   ): Promise<IdempotencyKeyRecord | null> {
     return this.uow.finalizeIdempotencyKey(input);
   }
+  pruneExpiredIdempotencyKeys(params: {
+    now: Date;
+    limit?: number;
+  }): Promise<number> {
+    return this.uow.pruneExpiredIdempotencyKeys(params);
+  }
 
   listMonitors(
     tenantId: string,
@@ -1913,6 +2008,9 @@ export class PostgresStorageAdapter implements StorageAdapter {
   }
   listJobs(tenantId: string, filter?: ListJobsFilter): Promise<JobRecord[]> {
     return this.uow.listJobs(tenantId, filter);
+  }
+  listLatestJobPerMonitor(tenantId: string): Promise<JobRecord[]> {
+    return this.uow.listLatestJobPerMonitor(tenantId);
   }
   updateJobWithFence(params: {
     tenantId: string;
@@ -1997,8 +2095,14 @@ export class PostgresStorageAdapter implements StorageAdapter {
     tenantId: string,
     signalId: string,
     updatedAt: Date,
+    triageId?: string,
   ): Promise<CrmLeadRecord | null> {
-    return this.uow.clearLeadReplyApprovalBySignalId(tenantId, signalId, updatedAt);
+    return this.uow.clearLeadReplyApprovalBySignalId(
+      tenantId,
+      signalId,
+      updatedAt,
+      triageId,
+    );
   }
   syncLeadReplyApprovalBySignalId(
     tenantId: string,

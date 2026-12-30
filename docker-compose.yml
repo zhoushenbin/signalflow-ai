@@ -28,6 +28,7 @@ services:
     restart: "no"
 
   web:
+    init: true
     build:
       context: .
       target: web
@@ -54,6 +55,7 @@ services:
     restart: unless-stopped
 
   worker:
+    init: true
     build:
       context: .
       target: worker

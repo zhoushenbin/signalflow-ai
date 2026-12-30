@@ -296,11 +296,13 @@ export class AiTriageService {
           updatedAt: commitNow,
         });
 
-        // Clear any stale approval snapshot on a linked tenant CRM lead.
+        // Clear any stale approval snapshot on a linked tenant CRM lead and
+        // backfill triageId for leads promoted before AI triage ran.
         await tx.clearLeadReplyApprovalBySignalId(
           input.tenantId,
           input.signalId,
           commitNow,
+          triage.id,
         );
 
         await tx.appendAuditLog({

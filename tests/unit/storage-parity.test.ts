@@ -1096,6 +1096,69 @@ describe.each(['memory', 'postgres'] as const)(
         await fixture.close();
       }
     });
+
+    it('FIX-16 regression: maintains parity for listLatestJobPerMonitor and listLeads({ signalIds })', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+        const tNew = new Date(clock.now().getTime() + 10_000);
+        const newerJobA = createId('job');
+        const newerJobB = createId('job');
+
+        await adapter.createJob({
+          id: newerJobA,
+          tenantId: DEFAULT_TENANT_ID,
+          monitorId: 'mon_cp_reddit',
+          jobType: 'monitor_run',
+          status: 'completed',
+          creditCost: 3,
+          runAt: tNew,
+          completedAt: tNew,
+          createdAt: tNew,
+          updatedAt: tNew,
+        });
+        await adapter.createJob({
+          id: newerJobB,
+          tenantId: DEFAULT_TENANT_ID,
+          monitorId: 'mon_cp_hn',
+          jobType: 'monitor_run',
+          status: 'queued',
+          creditCost: 2,
+          runAt: tNew,
+          createdAt: tNew,
+          updatedAt: tNew,
+        });
+
+        const latestJobs = await adapter.listLatestJobPerMonitor(DEFAULT_TENANT_ID);
+        const byMonitor = new Map(latestJobs.map((j) => [j.monitorId, j.id]));
+        expect(byMonitor.get('mon_cp_reddit')).toBe(newerJobA);
+        expect(byMonitor.get('mon_cp_hn')).toBe(newerJobB);
+        // Strictly one job per distinct monitorId
+        expect(latestJobs.length).toBe(byMonitor.size);
+
+        // listLeads scoped by signalIds returns only matching leads
+        const allLeads = await adapter.listLeads(DEFAULT_TENANT_ID);
+        const signalLinked = allLeads.filter((l) => l.signalId !== null);
+        expect(signalLinked.length).toBeGreaterThanOrEqual(2);
+        const targetSignalIds = [signalLinked[0]!.signalId!];
+        const scopedLeads = await adapter.listLeads(DEFAULT_TENANT_ID, {
+          signalIds: targetSignalIds,
+        });
+        expect(scopedLeads).toHaveLength(1);
+        expect(scopedLeads[0]?.id).toBe(signalLinked[0]?.id);
+        expect(
+          await adapter.listLeads(DEFAULT_TENANT_ID, { signalIds: [] }),
+        ).toEqual([]);
+      } finally {
+        await fixture.close();
+      }
+    });
   },
 );
 
@@ -1119,6 +1182,14 @@ describe('TC-UNIT-11 PostgreSQL Migrations & Seed Idempotency (PGlite)', () => {
       for (const expectedTable of EXPECTED_13_TABLES) {
         expect(tableNames).toContain(expectedTable);
       }
+
+      // FIX-16: Verify incremental migration indexes exist in pg_indexes
+      const indexQuery = await pglite.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`,
+      );
+      const indexNames = indexQuery.rows.map((r) => r.indexname);
+      expect(indexNames).toContain('credit_reservations_expired_sweep_idx');
+      expect(indexNames).toContain('job_queue_tenant_monitor_created_idx');
 
       // Calling seedPostgresIfEmpty again is strictly idempotent
       const secondSeed = await seedPostgresIfEmpty(db, clock);

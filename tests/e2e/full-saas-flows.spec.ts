@@ -31,6 +31,17 @@ test.describe('Layer 1 — Full SaaS UI E2E (POM, Desktop & Mobile, Light & Dark
         if (route.key === 'overview') {
           await overview.assertLoaded();
           await overview.assertExternalLinksSafe();
+          const triageLinks = page
+            .getByTestId('overview-high-intent-list')
+            .locator('tbody a[href^="/triage"]');
+          const triageLinkCount = await triageLinks.count();
+          expect(triageLinkCount).toBeGreaterThan(0);
+          for (let i = 0; i < triageLinkCount; i += 1) {
+            await expect(triageLinks.nth(i)).toHaveAttribute(
+              'href',
+              /^\/triage\?signalId=[^&]+$/,
+            );
+          }
           expect(await overview.readActiveSignals()).toBeGreaterThan(0);
           expect(await overview.readCreditsRemaining()).toBe(250);
         } else if (route.key === 'monitors') {
@@ -315,6 +326,10 @@ test.describe('Layer 1 — Full SaaS UI E2E (POM, Desktop & Mobile, Light & Dark
     await monitors.jobCancelBtn(queuedJobId).click();
     await cancelResPromise;
     await expect(monitors.jobRow(queuedJobId)).toContainText('Canceled');
+    const cancelBanner = monitors.root.getByRole('status');
+    await expect(cancelBanner).toBeVisible();
+    await expect(cancelBanner).toContainText(/refunded \d+ credit/i);
+    await expect(cancelBanner).not.toContainText(/\b(true|false)\b/i);
 
     const creditsAfterCancelRes = await page.request.get('/api/workspace/credits');
     const creditsAfterCancel = (await creditsAfterCancelRes.json()) as {
@@ -512,11 +527,27 @@ test.describe('Layer 1 — Full SaaS UI E2E (POM, Desktop & Mobile, Light & Dark
     await expect(workspace.allowHttpFeedSwitch).toHaveAttribute('aria-checked', 'true');
     await expect(workspace.creditMonthlyProgress).toContainText('600');
 
-    // Filter ledger entries
+    // Filter ledger entries and verify strict row-type inclusion/exclusion
     await workspace.filterLedger('reserve');
-    await expect(workspace.ledgerTable).toContainText('Reserve');
+    const reserveRows = workspace.ledgerTable.locator('tbody tr');
+    const reserveCount = await reserveRows.count();
+    expect(reserveCount).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < reserveCount; i += 1) {
+      const typeCell = reserveRows.nth(i).locator('td').nth(1);
+      await expect(typeCell).toHaveText('Reserve');
+      await expect(typeCell).not.toContainText(/Grant|Commit|Refund/);
+    }
+
     await workspace.filterLedger('refund');
-    await expect(workspace.ledgerTable).toBeVisible();
+    const refundRows = workspace.ledgerTable.locator('tbody tr');
+    const refundCount = await refundRows.count();
+    expect(refundCount).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < refundCount; i += 1) {
+      const typeCell = refundRows.nth(i).locator('td').nth(1);
+      await expect(typeCell).toHaveText('Refund');
+      await expect(typeCell).not.toContainText(/Grant|Reserve|Commit/);
+    }
+
     await workspace.filterLedger('all');
 
     // Reconcile balance against ledger API summary

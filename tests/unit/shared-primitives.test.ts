@@ -289,4 +289,31 @@ describe('TC-UNIT-15: Unified secret sanitizer and recursive structured logger',
     expect(parsed.component).toBe('unit-test');
     expect(parsed.message).toContain('[REDACTED]');
   });
+
+  it('FIX-06 regression: scrubs JSON-escaped custom keys, masked-prefix/suffix echoes, and URI userinfo passwords', () => {
+    const jsonSpecialKey = 'gw-key-"quote"\\slash/end';
+    const customKey = '  custom-gw-tok+42(a)[b]  ';
+    const jsonEscapedKey = JSON.stringify(jsonSpecialKey).slice(1, -1);
+    const jsonEscapedSlashKey = jsonEscapedKey.replace(/\//g, '\\/');
+
+    const text = [
+      `json=${jsonEscapedKey}`,
+      `jsonSlash=${jsonEscapedSlashKey}`,
+      'openaiMasked=Incorrect API key provided: sk-ab****7890.',
+      'customMasked=Gateway rejected custom-g****a)[b] and custom-g...b]',
+      'db=postgresql://dbadmin:supersecretpass@db.internal:5432/signalflow',
+    ].join(' | ');
+
+    const scrubbed = sanitizeText(text, [jsonSpecialKey, customKey]);
+    expect(scrubbed).not.toContain(jsonEscapedKey);
+    expect(scrubbed).not.toContain(jsonEscapedSlashKey);
+    expect(scrubbed).not.toContain('sk-ab');
+    expect(scrubbed).not.toContain('7890');
+    expect(scrubbed).not.toContain('custom-g');
+    expect(scrubbed).not.toContain('a)[b]');
+    expect(scrubbed).not.toContain('supersecretpass');
+    expect(scrubbed).toContain(
+      'postgresql://dbadmin:[REDACTED]@db.internal:5432/signalflow',
+    );
+  });
 });

@@ -64,12 +64,19 @@ export class WorkspacePage {
   }
 
   async filterLedger(type: string): Promise<void> {
-    const waitLedger = this.page.waitForResponse(
-      (res) =>
-        res.url().includes('/api/workspace/ledger') &&
-        res.request().method() === 'GET' &&
-        res.status() === 200,
-    );
+    const waitLedger = this.page.waitForResponse((res) => {
+      if (
+        !res.url().includes('/api/workspace/ledger') ||
+        res.request().method() !== 'GET' ||
+        res.status() !== 200
+      ) {
+        return false;
+      }
+      const url = new URL(res.url());
+      return type === 'all'
+        ? !url.searchParams.has('entryType')
+        : url.searchParams.get('entryType') === type;
+    });
     await this.ledgerFilter(type).click();
     await waitLedger;
   }

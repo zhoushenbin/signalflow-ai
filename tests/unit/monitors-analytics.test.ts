@@ -4,6 +4,7 @@ import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { migrate as migratePglite } from 'drizzle-orm/pglite/migrator';
 import { describe, expect, it } from 'vitest';
 import { AnalyticsService } from '@/core/analytics/service';
+import { CreditService } from '@/core/credits/service';
 import { MonitorService } from '@/core/monitors/service';
 import { FakeClock } from '@/core/shared/clock';
 import {
@@ -610,6 +611,124 @@ describe.each(['memory', 'postgres'] as const)(
         expect((await adapter.listMonitors(DEFAULT_TENANT_ID)).length).toBe(
           beforeCount + 1,
         );
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('FIX-12 & FIX-16 regression: sweeps expired reservations across getWorkspaceDetail/getOverview/getLedger and scopes MonitorService reads accurately', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createDualStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+        const creditService = new CreditService(adapter, clock);
+        const tenantService = new TenantService(adapter, clock);
+        const analyticsService = new AnalyticsService(adapter, clock);
+        const monitorService = new MonitorService({
+          storage: adapter,
+          clock,
+          dnsLookup: publicDnsLookup,
+        });
+
+        const baseline = (await adapter.getCreditAccount(DEFAULT_TENANT_ID))!
+          .availableBalance;
+
+        // 1. FIX-12: Expired triage reservation swept by getWorkspaceDetail
+        await creditService.reserve({
+          tenantId: DEFAULT_TENANT_ID,
+          actionType: 'ai_triage',
+          amount: 2,
+          actorRole: 'Owner',
+          referenceType: 'ai_triage',
+          referenceId: createId('treq'),
+          targetSignalId: 'sig_cp_06',
+          expiresAt: new Date(clock.now().getTime() + 60_000),
+          reason: 'FIX-12 workspace detail sweep test',
+        });
+        clock.advanceMs(61_000);
+        const workspaceDetail =
+          await tenantService.getWorkspaceDetail(DEFAULT_TENANT_ID);
+        expect(workspaceDetail.creditAccount.availableBalance).toBe(baseline);
+        expect(workspaceDetail.creditAccount.reservedBalance).toBe(0);
+
+        // 2. FIX-12: Expired triage reservation swept by getOverview
+        await creditService.reserve({
+          tenantId: DEFAULT_TENANT_ID,
+          actionType: 'ai_triage',
+          amount: 2,
+          actorRole: 'Owner',
+          referenceType: 'ai_triage',
+          referenceId: createId('treq'),
+          targetSignalId: 'sig_cp_07',
+          expiresAt: new Date(clock.now().getTime() + 60_000),
+          reason: 'FIX-12 overview sweep test',
+        });
+        clock.advanceMs(61_000);
+        const overview = await analyticsService.getOverview(DEFAULT_TENANT_ID);
+        expect(overview.creditsRemaining).toBe(baseline);
+        expect(overview.reservedCredits).toBe(0);
+
+        // 3. FIX-12: Expired triage reservation swept by getLedger
+        await creditService.reserve({
+          tenantId: DEFAULT_TENANT_ID,
+          actionType: 'ai_triage',
+          amount: 2,
+          actorRole: 'Owner',
+          referenceType: 'ai_triage',
+          referenceId: createId('treq'),
+          targetSignalId: 'sig_cp_08',
+          expiresAt: new Date(clock.now().getTime() + 60_000),
+          reason: 'FIX-12 ledger sweep test',
+        });
+        clock.advanceMs(61_000);
+        const ledger = await creditService.getLedger(DEFAULT_TENANT_ID);
+        expect(ledger.reconciliation.availableBalance).toBe(baseline);
+        expect(ledger.reconciliation.reservedBalance).toBe(0);
+        expect(ledger.reconciliation.availableMatches).toBe(true);
+        expect(ledger.reconciliation.reservedMatches).toBe(true);
+
+        // 4. FIX-16: MonitorService.listMonitors returns exact latest job per monitor
+        const newerJobId = createId('job');
+        const newerCreatedAt = new Date(clock.now().getTime() + 5_000);
+        await adapter.createJob({
+          id: newerJobId,
+          tenantId: DEFAULT_TENANT_ID,
+          monitorId: 'mon_cp_reddit',
+          jobType: 'monitor_run',
+          status: 'completed',
+          creditCost: 3,
+          runAt: newerCreatedAt,
+          completedAt: newerCreatedAt,
+          createdAt: newerCreatedAt,
+          updatedAt: newerCreatedAt,
+        });
+
+        const monitors = await monitorService.listMonitors(DEFAULT_TENANT_ID);
+        const redditMonitor = monitors.find((m) => m.id === 'mon_cp_reddit');
+        expect(redditMonitor?.lastJob?.id).toBe(newerJobId);
+
+        // 5. FIX-16: MonitorService.listSignals preserves exact promotedLeadId bindings when scoped
+        const filteredSignals = await monitorService.listSignals(
+          DEFAULT_TENANT_ID,
+          { source: 'reddit' },
+        );
+        expect(filteredSignals.length).toBeGreaterThan(0);
+        const allLeads = await adapter.listLeads(DEFAULT_TENANT_ID);
+        const expectedLeadBySignal = new Map(
+          allLeads
+            .filter((l) => l.signalId !== null)
+            .map((l) => [l.signalId!, l.id]),
+        );
+        for (const sig of filteredSignals) {
+          expect(sig.promotedLeadId).toBe(
+            expectedLeadBySignal.get(sig.id) ?? null,
+          );
+        }
       } finally {
         await fixture.close();
       }

@@ -22,9 +22,9 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     'bg-transparent text-secondary hover:text-primary hover:bg-elevated border border-transparent',
   danger:
-    'bg-danger-soft text-danger hover:opacity-90 border border-danger/25',
+    'bg-danger-soft text-danger-ink hover:opacity-90 border border-danger/25',
   subtle:
-    'bg-accent-soft text-accent hover:opacity-90 border border-accent/20',
+    'bg-accent-soft text-accent-ink hover:opacity-90 border border-accent/20',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {

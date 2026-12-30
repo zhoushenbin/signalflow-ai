@@ -174,6 +174,11 @@ export class AnalyticsService {
   ) {}
 
   async getOverview(tenantId: string): Promise<OverviewAnalytics> {
+    await this.storage.sweepExpiredReservations({
+      now: this.clock.now(),
+      tenantId,
+    });
+
     const [tenant, account, settings, signals, triages, leads, jobs] =
       await Promise.all([
         this.storage.getTenantById(tenantId),

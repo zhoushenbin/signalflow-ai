@@ -208,7 +208,12 @@ function buildLatestJobMap(jobs: JobRecord[]): Map<string, JobRecord> {
       continue;
     }
     const existing = latest.get(job.monitorId);
-    if (!existing || job.createdAt.getTime() > existing.createdAt.getTime()) {
+    if (
+      !existing ||
+      job.createdAt.getTime() > existing.createdAt.getTime() ||
+      (job.createdAt.getTime() === existing.createdAt.getTime() &&
+        job.id.localeCompare(existing.id) > 0)
+    ) {
       latest.set(job.monitorId, job);
     }
   }
@@ -338,12 +343,12 @@ export class MonitorService {
     tenantId: string,
     filter: { isActive?: boolean; source?: SignalSource } = {},
   ): Promise<EnrichedMonitor[]> {
-    const [monitors, jobs] = await Promise.all([
+    const [monitors, latestJobs] = await Promise.all([
       this.storage.listMonitors(tenantId, filter),
-      this.storage.listJobs(tenantId),
+      this.storage.listLatestJobPerMonitor(tenantId),
     ]);
 
-    const latestJobByMonitorId = buildLatestJobMap(jobs);
+    const latestJobByMonitorId = buildLatestJobMap(latestJobs);
     return monitors.map((monitor) => ({
       ...monitor,
       creditCost: getSourceCreditCost(monitor.source),
@@ -692,7 +697,7 @@ export class MonitorService {
     const signalIds = signals.map((s) => s.id);
     const [triages, leads] = await Promise.all([
       this.storage.listAiTriages(tenantId, { signalIds }),
-      this.storage.listLeads(tenantId),
+      this.storage.listLeads(tenantId, { signalIds }),
     ]);
 
     const triageBySignalId = new Map<string, AiTriageRecord>();

@@ -1035,5 +1035,243 @@ describe.each(['memory', 'postgres'] as const)(
         await fixture.close();
       }
     });
+
+    it('FIX-02 regression: CreditService.getLedger returns snapshot-consistent reconciliation under concurrent credit mutations', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createDualStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+        const creditService = new CreditService(adapter, clock);
+
+        // Seed an expiring reservation so sweepExpiredReservations mutates concurrently too.
+        await creditService.reserve({
+          tenantId: DEFAULT_TENANT_ID,
+          actionType: 'ai_triage',
+          amount: 2,
+          actorRole: 'Owner',
+          referenceType: 'ai_triage',
+          referenceId: createId('treq'),
+          targetSignalId: 'sig_cp_08',
+          expiresAt: new Date(clock.now().getTime() + 1_000),
+          reason: 'Concurrent ledger sweep fixture',
+        });
+        clock.advanceMs(2_000);
+
+        const ledgerChecks = Array.from({ length: 8 }, () =>
+          creditService.getLedger(DEFAULT_TENANT_ID),
+        );
+        const mutations = [
+          creditService.sweepExpiredReservations({ tenantId: DEFAULT_TENANT_ID }),
+          (async () => {
+            const res = await creditService.reserve({
+              tenantId: DEFAULT_TENANT_ID,
+              actionType: 'reddit',
+              amount: 3,
+              actorRole: 'Owner',
+              referenceType: 'job',
+              referenceId: createId('job'),
+              reason: 'Concurrent reserve + commit',
+            });
+            await creditService.commitReservation({
+              tenantId: DEFAULT_TENANT_ID,
+              reservationId: res.reservation.id,
+              actorRole: 'Owner',
+              reason: 'Commit concurrent job',
+            });
+          })(),
+          (async () => {
+            const res = await creditService.reserve({
+              tenantId: DEFAULT_TENANT_ID,
+              actionType: 'hacker_news',
+              amount: 2,
+              actorRole: 'Analyst',
+              referenceType: 'job',
+              referenceId: createId('job'),
+              reason: 'Concurrent reserve + refund',
+            });
+            await creditService.refundReservation({
+              tenantId: DEFAULT_TENANT_ID,
+              reservationId: res.reservation.id,
+              actorRole: 'Analyst',
+              reason: 'Refund concurrent job',
+            });
+          })(),
+        ];
+
+        const [ledgers] = await Promise.all([
+          Promise.all(ledgerChecks),
+          Promise.all(mutations),
+        ]);
+
+        for (const ledger of ledgers) {
+          expect(ledger.reconciliation.availableMatches).toBe(true);
+          expect(ledger.reconciliation.reservedMatches).toBe(true);
+        }
+
+        const finalLedger = await creditService.getLedger(DEFAULT_TENANT_ID);
+        expect(finalLedger.reconciliation.availableMatches).toBe(true);
+        expect(finalLedger.reconciliation.reservedMatches).toBe(true);
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('FIX-08 regression: pruneExpiredIdempotencyKeys deletes expired keys while preserving active unexpired replay keys', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createDualStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+
+        // Create 3 short-lived keys (TTL 10s) and 1 long-lived key (TTL 120s)
+        for (let i = 1; i <= 3; i += 1) {
+          await executeIdempotent({
+            storage: adapter,
+            tenantId: DEFAULT_TENANT_ID,
+            scope: 'POST:/api/leads',
+            key: `idem-prune-short-0${i}`,
+            requestPayload: { seq: i },
+            ttlMs: 10_000,
+            clock,
+            execute: async () => ({
+              status: 201,
+              resourceId: `lead_s_${i}`,
+              body: { seq: i },
+            }),
+          });
+        }
+
+        const longRes = await executeIdempotent({
+          storage: adapter,
+          tenantId: DEFAULT_TENANT_ID,
+          scope: 'POST:/api/leads',
+          key: 'idem-prune-long-01',
+          requestPayload: { seq: 99 },
+          ttlMs: 120_000,
+          clock,
+          execute: async () => ({
+            status: 201,
+            resourceId: 'lead_long_1',
+            body: { seq: 99 },
+          }),
+        });
+        expect(longRes.replayed).toBe(false);
+
+        // Advance past short TTL but before long TTL
+        clock.advanceMs(15_000);
+
+        // Respects limit parameter cleanly
+        const firstBatchDeleted = await adapter.pruneExpiredIdempotencyKeys({
+          now: clock.now(),
+          limit: 2,
+        });
+        expect(firstBatchDeleted).toBe(2);
+
+        const secondBatchDeleted = await adapter.pruneExpiredIdempotencyKeys({
+          now: clock.now(),
+          limit: 10,
+        });
+        expect(secondBatchDeleted).toBe(1);
+
+        // Calling again with no expired rows returns 0
+        expect(
+          await adapter.pruneExpiredIdempotencyKeys({ now: clock.now() }),
+        ).toBe(0);
+
+        // Active unexpired key still replays cleanly
+        const replayedLong = await executeIdempotent({
+          storage: adapter,
+          tenantId: DEFAULT_TENANT_ID,
+          scope: 'POST:/api/leads',
+          key: 'idem-prune-long-01',
+          requestPayload: { seq: 99 },
+          ttlMs: 120_000,
+          clock,
+          execute: async () => ({
+            status: 201,
+            resourceId: 'should-not-run',
+            body: { seq: -1 },
+          }),
+        });
+        expect(replayedLong.replayed).toBe(true);
+        expect(replayedLong.body).toEqual({ seq: 99 });
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('FIX-13 regression: computes exact Retry-After from activeHits[length - limit] after lowering rateLimitPerMinute', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createDualStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+        const rateLimiter = new RateLimiter(adapter, clock, 60_000);
+
+        await adapter.updateTenantSettings(DEFAULT_TENANT_ID, {
+          rateLimitPerMinute: 10,
+          updatedByRole: 'Owner',
+          updatedAt: clock.now(),
+        });
+
+        // Record 5 hits at t = 0s, 10s, 20s, 30s, 40s
+        for (let i = 0; i < 5; i += 1) {
+          if (i > 0) {
+            clock.advanceMs(10_000);
+          }
+          const res = await rateLimiter.checkAndConsume({
+            tenantId: DEFAULT_TENANT_ID,
+            bucket: 'lowered_limit',
+          });
+          expect(res.allowed).toBe(true);
+        }
+
+        // At t = 45s, lower rateLimitPerMinute to 2
+        clock.advanceMs(5_000);
+        await adapter.updateTenantSettings(DEFAULT_TENANT_ID, {
+          rateLimitPerMinute: 2,
+          updatedByRole: 'Owner',
+          updatedAt: clock.now(),
+        });
+
+        // Capacity reopens only when the hit at t = 30s ages out (30s + 60s - 45s = 45s)
+        let capturedRetryAfter = 0;
+        await expect(
+          rateLimiter.checkAndConsume({
+            tenantId: DEFAULT_TENANT_ID,
+            bucket: 'lowered_limit',
+          }),
+        ).rejects.toSatisfy((err: unknown) => {
+          if (!(err instanceof RateLimitedError)) return false;
+          capturedRetryAfter = err.retryAfterSeconds;
+          expect(err.statusCode).toBe(429);
+          expect(err.retryAfterSeconds).toBe(45);
+          return true;
+        });
+
+        // Advancing by Retry-After + 1ms guarantees the next request succeeds
+        clock.advanceMs(capturedRetryAfter * 1000 + 1);
+        const afterWait = await rateLimiter.checkAndConsume({
+          tenantId: DEFAULT_TENANT_ID,
+          bucket: 'lowered_limit',
+        });
+        expect(afterWait.allowed).toBe(true);
+      } finally {
+        await fixture.close();
+      }
+    });
   },
 );

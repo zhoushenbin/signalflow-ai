@@ -35,7 +35,9 @@ import {
   METRICFORGE_TENANT_ID,
   MemoryStorageAdapter,
   PostgresStorageAdapter,
+  QueueEngine,
   TriageResultSchema,
+  UpstreamError,
   createDefaultConnectorRegistry,
   getMemorySessionStore,
   resetGlobalMemorySessionStoreForTests,
@@ -48,10 +50,14 @@ import {
   type StorageAdapter,
 } from '@/core';
 import * as schema from '@/core/storage/postgres/schema';
+import { scheduleMemorySessionDrain } from '@/lib/api/memory-worker';
 import {
+  DEMO_SESSION_COOKIE,
+  MINTED_SESSION_COOKIE_REGEX,
   PG_CONTEXT_COOKIE,
   clearPgPreferenceMapForTests,
   encodePgContextCookieValue,
+  parseCookieHeader,
   setApiRuntimeOverrides,
 } from '@/lib/api/session';
 
@@ -2677,6 +2683,269 @@ describe('TC-API-09..12 & TC-UNIT-16: HITL, export, tenant-scoped process, ILIKE
     } finally {
       process.off('unhandledRejection', onUnhandled);
       process.stderr.write = origStderrWrite;
+    }
+  });
+
+  it('FIX-03 regression: drains >10 job bursts, schedules automatic backoff retries, preempts long backoff timers, and preserves Reset Demo epoch isolation', async () => {
+    process.env.DEMO_WORKER_AUTO_PROCESS = 'true';
+    process.env.DEMO_JOB_DELAY_MS = '10';
+
+    const waitUntil = async (
+      predicate: () => Promise<boolean>,
+      timeoutMs = 5_000,
+    ): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Condition not met within ${timeoutMs}ms`);
+    };
+
+    // (a) Burst of 12 jobs with maxJobs: 10 drains all 12 to completed with reservedBalance === 0
+    {
+      const sid = 'fix03-burst-drain-01';
+      const store = getMemorySessionStore();
+      const entry = store.getOrCreateSession(sid);
+      const engine = new QueueEngine({ storage: entry.adapter });
+      const enqueuedIds: string[] = [];
+
+      for (let i = 0; i < 12; i += 1) {
+        const res = await engine.enqueueMonitorRunJob({
+          tenantId: DEFAULT_TENANT_ID,
+          monitorId: 'mon_cp_hn',
+          actorRole: 'Owner',
+          skipRateLimit: true,
+        });
+        enqueuedIds.push(res.job.id);
+      }
+
+      scheduleMemorySessionDrain(entry, { delayMs: 5, maxJobs: 10 });
+
+      await waitUntil(async () => {
+        const jobs = await entry.adapter.listJobs(DEFAULT_TENANT_ID);
+        return enqueuedIds.every(
+          (id) => jobs.find((j) => j.id === id)?.status === 'completed',
+        );
+      });
+
+      const account = (await entry.adapter.getCreditAccount(DEFAULT_TENANT_ID))!;
+      expect(account.reservedBalance).toBe(0);
+    }
+
+    // (b) Transient retryable failure on attempt 1 automatically retries after backoff and completes,
+    //     and (c) a fresh job enqueue preempts a pending backoff timer.
+    {
+      const sid = 'fix03-backoff-preempt';
+      const store = getMemorySessionStore();
+      const entry = store.getOrCreateSession(sid);
+
+      let redditAttempts = 0;
+      const flakyReddit: SignalConnector = {
+        source: 'reddit',
+        async fetchSignals() {
+          redditAttempts += 1;
+          if (redditAttempts === 1) {
+            throw new UpstreamError('Transient 503 on attempt 1');
+          }
+          return { items: [] };
+        },
+      };
+      const registry = createDefaultConnectorRegistry();
+      registry.register(flakyReddit);
+      setApiRuntimeOverrides({ connectorRegistry: registry });
+
+      const engine = new QueueEngine({ storage: entry.adapter });
+      const flakyJob = await engine.enqueueMonitorRunJob({
+        tenantId: DEFAULT_TENANT_ID,
+        monitorId: 'mon_cp_reddit',
+        actorRole: 'Owner',
+        skipRateLimit: true,
+      });
+
+      scheduleMemorySessionDrain(entry, { delayMs: 5, maxJobs: 10 });
+
+      // Wait until attempt 1 requeues with future runAt (backoff ~2000ms)
+      await waitUntil(async () => {
+        const j = await entry.adapter.getJobById(
+          DEFAULT_TENANT_ID,
+          flakyJob.job.id,
+        );
+        return j?.status === 'queued' && j.attempts === 1;
+      });
+      expect(entry.drainTimer).not.toBeNull();
+
+      // (c) Enqueue a fresh HN job while flakyJob is waiting on its ~2s backoff timer;
+      //     scheduling immediate drain MUST preempt the long timer and complete HN fast!
+      const preemptStart = Date.now();
+      const urgentJob = await engine.enqueueMonitorRunJob({
+        tenantId: DEFAULT_TENANT_ID,
+        monitorId: 'mon_cp_hn',
+        actorRole: 'Owner',
+        skipRateLimit: true,
+      });
+      scheduleMemorySessionDrain(entry, { delayMs: 10, maxJobs: 10 });
+
+      await waitUntil(async () => {
+        const j = await entry.adapter.getJobById(
+          DEFAULT_TENANT_ID,
+          urgentJob.job.id,
+        );
+        return j?.status === 'completed';
+      }, 1_000);
+      expect(Date.now() - preemptStart).toBeLessThan(1_000);
+
+      // (b) Flaky job still wakes up after its backoff window (~4-6s) and completes automatically!
+      await waitUntil(async () => {
+        const j = await entry.adapter.getJobById(
+          DEFAULT_TENANT_ID,
+          flakyJob.job.id,
+        );
+        return j?.status === 'completed';
+      }, 8_000);
+      expect(redditAttempts).toBe(2);
+      expect(
+        (await entry.adapter.getCreditAccount(DEFAULT_TENANT_ID))!
+          .reservedBalance,
+      ).toBe(0);
+    }
+
+    // (d) Reset Demo during a scheduled backoff timer blocks late rescheduling on epoch+1
+    {
+      const sid = 'fix03-reset-backoff';
+      const store = getMemorySessionStore();
+      const entry = store.getOrCreateSession(sid);
+      const flakyAlways: SignalConnector = {
+        source: 'reddit',
+        async fetchSignals() {
+          throw new UpstreamError('Transient failure before reset');
+        },
+      };
+      const registry = createDefaultConnectorRegistry();
+      registry.register(flakyAlways);
+      setApiRuntimeOverrides({ connectorRegistry: registry });
+
+      const engine = new QueueEngine({ storage: entry.adapter });
+      const job = await engine.enqueueMonitorRunJob({
+        tenantId: DEFAULT_TENANT_ID,
+        monitorId: 'mon_cp_reddit',
+        actorRole: 'Owner',
+        skipRateLimit: true,
+      });
+      scheduleMemorySessionDrain(entry, { delayMs: 5, maxJobs: 10 });
+
+      await waitUntil(async () => {
+        const j = await entry.adapter.getJobById(DEFAULT_TENANT_ID, job.job.id);
+        return j?.status === 'queued' && j.attempts === 1;
+      });
+      expect(entry.drainTimer).not.toBeNull();
+
+      const fresh = store.resetSession(sid);
+      expect(fresh.epoch).toBe(2);
+      expect(fresh.drainTimer).toBeNull();
+      expect(entry.abortController.signal.aborted).toBe(true);
+    }
+  }, 15_000);
+
+  it('FIX-07 regression: enforces first-wins cookie parsing, cookie session rotation/isolation from headers, and Sec-Fetch-Site CSRF guard', async () => {
+    // (a) Duplicate Cookie header uses first-wins precedence (RFC 6265 §5.4)
+    const parsedCookies = parseCookieHeader(
+      `${DEMO_SESSION_COOKIE}=first_cookie_val; other=1; ${DEMO_SESSION_COOKIE}=tossed_shadow_val`,
+    );
+    expect(parsedCookies.get(DEMO_SESSION_COOKIE)).toBe('first_cookie_val');
+
+    // (b) Arbitrary or unknown sf_demo_session cookie is NOT adopted; server mints a fresh 32-hex cookie
+    const attackerFixedCookie = 'a'.repeat(32);
+    const firstCookieRes = await getSession(
+      makeReq('/api/session', {
+        headers: { cookie: `${DEMO_SESSION_COOKIE}=${attackerFixedCookie}` },
+      }),
+    );
+    expect(firstCookieRes.status).toBe(200);
+    const setCookieHeader = firstCookieRes.headers.get('set-cookie');
+    expect(setCookieHeader).not.toBeNull();
+    const match = /sf_demo_session=([^;]+)/.exec(setCookieHeader!);
+    expect(match).not.toBeNull();
+    const mintedCookieId = match![1]!;
+    expect(MINTED_SESSION_COOKIE_REGEX.test(mintedCookieId)).toBe(true);
+    expect(mintedCookieId).not.toBe(attackerFixedCookie);
+
+    // Subsequent request with the server-minted cookie reuses that session without re-minting
+    const patchVictimRes = await patchSession(
+      makeReq('/api/session', {
+        method: 'PATCH',
+        headers: { cookie: `${DEMO_SESSION_COOKIE}=${mintedCookieId}` },
+        body: { activeTenantId: METRICFORGE_TENANT_ID, activeRole: 'Viewer' },
+      }),
+    );
+    expect(patchVictimRes.status).toBe(200);
+
+    // Duplicate tossed cookie appended AFTER host-only minted cookie cannot shadow it
+    const verifyFirstWinsRes = await getSession(
+      makeReq('/api/session', {
+        headers: {
+          cookie: `${DEMO_SESSION_COOKIE}=${mintedCookieId}; ${DEMO_SESSION_COOKIE}=${attackerFixedCookie}`,
+        },
+      }),
+    );
+    expect(verifyFirstWinsRes.status).toBe(200);
+    expect(verifyFirstWinsRes.headers.get('set-cookie')).toBeNull();
+    const verifyFirstWinsBody = (await verifyFirstWinsRes.json()) as {
+      activeTenantId: string;
+      activeRole: string;
+    };
+    expect(verifyFirstWinsBody.activeTenantId).toBe(METRICFORGE_TENANT_ID);
+    expect(verifyFirstWinsBody.activeRole).toBe('Viewer');
+
+    // (c) Passing a live browser cookie's 32-hex value in x-demo-session-id accesses
+    //     an isolated header namespace session rather than the victim's cookie session
+    const headerCollisionRes = await getSession(
+      makeReq('/api/session', {
+        sessionId: mintedCookieId,
+      }),
+    );
+    expect(headerCollisionRes.status).toBe(200);
+    const headerCollisionBody = (await headerCollisionRes.json()) as {
+      activeTenantId: string;
+      activeRole: string;
+    };
+    expect(headerCollisionBody.activeTenantId).toBe(DEFAULT_TENANT_ID);
+    expect(headerCollisionBody.activeRole).toBe('Owner');
+
+    // (d) Absent Origin + Sec-Fetch-Site: cross-site or same-site -> 403 FORBIDDEN;
+    //     same-origin, none, or absent Sec-Fetch-Site -> allowed
+    for (const blockedSite of ['cross-site', 'same-site', '']) {
+      const blockedRes = await patchSession(
+        makeReq('/api/session', {
+          method: 'PATCH',
+          sessionId: 'fix07-fetch-meta-01',
+          headers: { 'sec-fetch-site': blockedSite },
+          body: { activeRole: 'Analyst' },
+        }),
+      );
+      expect(blockedRes.status, `sec-fetch-site=${blockedSite}`).toBe(403);
+      const errBody = (await blockedRes.json()) as {
+        error: { code: string; details?: { reason?: string } };
+      };
+      expect(errBody.error.code).toBe('FORBIDDEN');
+      expect(errBody.error.details?.reason).toBe('CROSS_SITE_FETCH_METADATA');
+    }
+
+    for (const allowedSite of ['same-origin', 'none', undefined]) {
+      const allowedRes = await patchSession(
+        makeReq('/api/session', {
+          method: 'PATCH',
+          sessionId: 'fix07-fetch-meta-01',
+          headers:
+            allowedSite !== undefined ? { 'sec-fetch-site': allowedSite } : {},
+          body: { activeRole: 'Analyst' },
+        }),
+      );
+      expect(allowedRes.status, `sec-fetch-site=${String(allowedSite)}`).toBe(
+        200,
+      );
     }
   });
 });

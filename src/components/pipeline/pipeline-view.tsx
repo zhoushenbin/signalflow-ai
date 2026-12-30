@@ -586,7 +586,7 @@ export function PipelineView() {
       {error ? (
         <div
           role="alert"
-          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger"
+          className="rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-xs text-danger-ink"
         >
           {error}
         </div>
@@ -996,7 +996,7 @@ export function PipelineView() {
           ) : detailError ? (
             <div
               role="alert"
-              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+              className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2.5 text-xs text-danger-ink"
             >
               {detailError}
             </div>
@@ -1124,7 +1124,7 @@ export function PipelineView() {
               {detail.lead.approvedReplySnapshot ? (
                 <div className="rounded-lg border border-success/30 bg-success-soft/40 p-3 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-success">
+                    <span className="text-xs font-semibold text-success-ink">
                       Approved Reply Snapshot
                     </span>
                     <span className="text-[11px] text-secondary tabular-nums">

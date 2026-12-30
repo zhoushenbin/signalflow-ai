@@ -154,6 +154,11 @@ export const creditReservations = pgTable(
       table.status,
       table.expiresAt,
     ),
+    index('credit_reservations_expired_sweep_idx')
+      .on(table.expiresAt.asc(), table.id.asc())
+      .where(
+        sql`${table.status} = 'reserved' AND ${table.expiresAt} IS NOT NULL`,
+      ),
   ],
 );
 
@@ -311,6 +316,12 @@ export const jobQueue = pgTable(
     index('job_queue_tenant_created_at_idx').on(
       table.tenantId,
       table.createdAt.desc(),
+    ),
+    index('job_queue_tenant_monitor_created_idx').on(
+      table.tenantId,
+      table.monitorId,
+      table.createdAt.desc(),
+      table.id.desc(),
     ),
   ],
 );

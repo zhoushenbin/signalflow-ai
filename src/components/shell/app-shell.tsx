@@ -1,11 +1,13 @@
 'use client';
 
+import * as React from 'react';
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useTheme } from 'next-themes';
 import {
   Activity,
+  AlertTriangle,
   Crosshair,
   Eye,
   KanbanSquare,
@@ -116,6 +118,43 @@ function roleBadgeVariant(role: Role): 'accent' | 'info' | 'warning' {
   return 'warning';
 }
 
+export function SessionBootstrapError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      data-testid="session-bootstrap-error"
+      role="alert"
+      className="mx-auto my-12 max-w-lg rounded-xl border border-danger/30 bg-surface p-6 text-center shadow-[var(--shadow-card)]"
+    >
+      <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-danger-soft text-danger-ink">
+        <AlertTriangle className="h-5 w-5" />
+      </div>
+      <h2 className="text-base font-semibold text-primary">
+        Unable to load workspace session
+      </h2>
+      <p className="mt-1.5 text-xs text-secondary leading-relaxed">
+        {message}
+      </p>
+      <div className="mt-5">
+        <Button
+          data-testid="session-retry-btn"
+          variant="primary"
+          size="sm"
+          onClick={onRetry}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Retry Connection
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
@@ -123,7 +162,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     session,
     loading,
     mutating,
+    error,
     isViewer,
+    refreshSession,
     switchTenant,
     switchRole,
     resetDemo,
@@ -258,14 +299,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 className={cn(
                   'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors',
                   active
-                    ? 'bg-accent-soft text-accent'
+                    ? 'bg-accent-soft text-accent-ink'
                     : 'text-secondary hover:bg-elevated hover:text-primary',
                 )}
               >
                 <Icon
                   className={cn(
                     'h-4 w-4 shrink-0',
-                    active ? 'text-accent' : 'text-secondary',
+                    active ? 'text-accent-ink' : 'text-secondary',
                   )}
                 />
                 <span className="truncate">{item.label}</span>
@@ -475,7 +516,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div
             data-testid="role-readonly-banner"
             role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning-soft px-4 py-2 text-xs text-warning sm:px-6 lg:px-8"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning-soft px-4 py-2 text-xs text-warning-ink sm:px-6 lg:px-8"
           >
             <div className="flex items-center gap-2 min-w-0">
               <Eye className="h-3.5 w-3.5 shrink-0" />
@@ -508,7 +549,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/* Route Content */}
         <main className="w-full min-w-0 flex-1 overflow-x-clip px-4 py-5 pb-24 sm:px-6 lg:px-8 lg:pb-8">
           <div className="mx-auto w-full max-w-[1440px] min-w-0">
-            {children}
+            {!loading && !session && error ? (
+              <SessionBootstrapError
+                message={error}
+                onRetry={() => void refreshSession()}
+              />
+            ) : (
+              children
+            )}
           </div>
         </main>
       </div>

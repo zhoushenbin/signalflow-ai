@@ -468,27 +468,32 @@ export class CreditService {
     tenantId: string,
     filter: CreditLedgerFilter = {},
   ): Promise<LedgerQueryResult> {
-    const account = await this.storage.getCreditAccount(tenantId);
-    if (!account) {
-      throw new NotFoundError('Workspace credit account not found.', {
+    return this.storage.runInTransaction(async (tx) => {
+      await tx.sweepExpiredReservations({
+        now: this.clock.now(),
         tenantId,
       });
-    }
 
-    const [entries, summary] = await Promise.all([
-      this.storage.listCreditLedger(tenantId, filter),
-      this.storage.getCreditLedgerSummary(tenantId),
-    ]);
+      const account = await tx.lockCreditAccount(tenantId);
+      if (!account) {
+        throw new NotFoundError('Workspace credit account not found.', {
+          tenantId,
+        });
+      }
 
-    return {
-      entries,
-      summary,
-      reconciliation: {
-        availableBalance: account.availableBalance,
-        reservedBalance: account.reservedBalance,
-        availableMatches: summary.sumDeltaAvailable === account.availableBalance,
-        reservedMatches: summary.sumDeltaReserved === account.reservedBalance,
-      },
-    };
+      const entries = await tx.listCreditLedger(tenantId, filter);
+      const summary = await tx.getCreditLedgerSummary(tenantId);
+
+      return {
+        entries,
+        summary,
+        reconciliation: {
+          availableBalance: account.availableBalance,
+          reservedBalance: account.reservedBalance,
+          availableMatches: summary.sumDeltaAvailable === account.availableBalance,
+          reservedMatches: summary.sumDeltaReserved === account.reservedBalance,
+        },
+      };
+    });
   }
 }

@@ -30,6 +30,7 @@ export interface SafeTransportRequest {
   body?: string | Uint8Array;
   pinnedAddress: string;
   pinnedFamily: 4 | 6;
+  resolvedAddresses?: readonly DnsLookupRecord[];
   servername: string;
   timeoutMs: number;
   maxBytes: number;
@@ -518,14 +519,54 @@ export async function validateExternalUrl(
 // ============================================================================
 
 /**
- * Returns a Node `net.LookupFunction` pinned to an already-validated IP
- * address, eliminating DNS-rebinding TOCTOU while supporting both
- * `{ all: true }` and `{ all: false }` / omitted options signatures.
+ * Returns a Node `net.LookupFunction` pinned to already-validated IP
+ * addresses, eliminating DNS-rebinding TOCTOU while supporting both
+ * `{ all: true }` (including Node 22 Happy Eyeballs across pre-validated
+ * dual-stack records) and `{ all: false }` / omitted options signatures.
  */
 export function createPinnedLookup(
   pinnedAddress: string,
   pinnedFamily: 4 | 6,
+  resolvedAddresses?: readonly DnsLookupRecord[],
 ): PinnedLookupFn {
+  const seen = new Set<string>();
+  const combined: DnsLookupRecord[] = [];
+  const pushUnique = (rec: DnsLookupRecord): void => {
+    const key = `${rec.family}:${rec.address}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      combined.push({ address: rec.address, family: rec.family });
+    }
+  };
+
+  const source =
+    resolvedAddresses && resolvedAddresses.length > 0
+      ? resolvedAddresses
+      : [{ address: pinnedAddress, family: pinnedFamily }];
+
+  // Prefer IPv4 before IPv6 while preserving all pre-validated alternates.
+  for (const rec of source) {
+    if (rec.family === 4) {
+      pushUnique(rec);
+    }
+  }
+  if (pinnedFamily === 4) {
+    pushUnique({ address: pinnedAddress, family: pinnedFamily });
+  }
+  for (const rec of source) {
+    if (rec.family === 6) {
+      pushUnique(rec);
+    }
+  }
+  if (pinnedFamily === 6) {
+    pushUnique({ address: pinnedAddress, family: pinnedFamily });
+  }
+
+  const primary = combined[0] ?? {
+    address: pinnedAddress,
+    family: pinnedFamily,
+  };
+
   return (
     _hostname: string,
     options: number | dns.LookupOptions | PinnedLookupCallback,
@@ -533,6 +574,7 @@ export function createPinnedLookup(
   ): void => {
     let cb: PinnedLookupCallback;
     let wantAll = false;
+    let requestedFamily: number | undefined;
 
     if (typeof options === 'function') {
       cb = options;
@@ -541,16 +583,32 @@ export function createPinnedLookup(
         throw new TypeError('lookup callback must be a function');
       }
       cb = callback;
-      if (typeof options === 'object' && options !== null && options.all === true) {
-        wantAll = true;
+      if (typeof options === 'number') {
+        requestedFamily = options;
+      } else if (typeof options === 'object' && options !== null) {
+        if (options.all === true) {
+          wantAll = true;
+        }
+        if (typeof options.family === 'number') {
+          requestedFamily = options.family;
+        }
       }
     }
 
+    const matching =
+      requestedFamily === 4 || requestedFamily === 6
+        ? combined.filter((r) => r.family === requestedFamily)
+        : combined;
+    const effective = matching.length > 0 ? matching : [primary];
+
     queueMicrotask(() => {
       if (wantAll) {
-        cb(null, [{ address: pinnedAddress, family: pinnedFamily }]);
+        cb(
+          null,
+          effective.map((r) => ({ address: r.address, family: r.family })),
+        );
       } else {
-        cb(null, pinnedAddress, pinnedFamily);
+        cb(null, effective[0]!.address, effective[0]!.family);
       }
     });
   };
@@ -626,6 +684,7 @@ export function executeNodeHttpsTransport(
         }),
       );
     }, req.timeoutMs);
+    timeoutHandle.unref?.();
 
     const cleanup = (): void => {
       clearTimeout(timeoutHandle);
@@ -637,155 +696,215 @@ export function executeNodeHttpsTransport(
     const outboundHeaders = sanitizeOutboundHeaders(req.headers);
     const port = req.url.port ? Number(req.url.port) : 443;
 
-    const httpReq = https.request(
-      {
-        protocol: 'https:',
-        hostname: req.url.hostname,
-        port,
-        path: `${req.url.pathname}${req.url.search}`,
-        method: req.method,
-        headers: outboundHeaders,
-        servername: req.servername,
-        agent: false,
-        lookup: createPinnedLookup(
-          req.pinnedAddress,
-          req.pinnedFamily,
-        ) as unknown as net.LookupFunction,
-        rejectUnauthorized: true,
-        ...(req.ca !== undefined ? { ca: req.ca } : {}),
-        signal: controller.signal,
-      },
-      (res) => {
-        if (settled) {
-          res.destroy();
-          return;
-        }
-        settled = true;
+    let httpReq: ReturnType<typeof https.request> | null = null;
+    try {
+      httpReq = https.request(
+        {
+          protocol: 'https:',
+          hostname: req.url.hostname,
+          port,
+          path: `${req.url.pathname}${req.url.search}`,
+          method: req.method,
+          headers: outboundHeaders,
+          servername: req.servername,
+          agent: false,
+          lookup: createPinnedLookup(
+            req.pinnedAddress,
+            req.pinnedFamily,
+            req.resolvedAddresses,
+          ) as unknown as net.LookupFunction,
+          rejectUnauthorized: true,
+          ...(req.ca !== undefined ? { ca: req.ca } : {}),
+          signal: controller.signal,
+        },
+        (res) => {
+          if (settled) {
+            res.destroy();
+            return;
+          }
+          settled = true;
 
-        const status = res.statusCode ?? 0;
-        const headers = normalizeResponseHeaders(res.headers);
-        let bytesReceived = 0;
-        let streamClosed = false;
+          const status = res.statusCode ?? 0;
+          const headers = normalizeResponseHeaders(res.headers);
+          let bytesReceived = 0;
+          let streamClosed = false;
+          let onAbortDuringBody: (() => void) | null = null;
+          let onResClose: (() => void) | null = null;
 
-        const body = new ReadableStream<Uint8Array>({
-          start(streamController) {
-            const failStream = (err: Error): void => {
-              if (streamClosed) {
-                return;
-              }
-              streamClosed = true;
-              cleanup();
-              res.destroy();
-              httpReq.destroy();
-              streamController.error(err);
-            };
-
-            const onAbortDuringBody = (): void => {
-              const reason = timedOut
-                ? new UpstreamError('External request timed out.', {
-                    reason: 'TIMEOUT',
-                    timeoutMs: req.timeoutMs,
-                  })
-                : controller.signal.reason instanceof Error
-                  ? controller.signal.reason
-                  : new Error('Request aborted.');
-              failStream(reason);
-            };
-
-            controller.signal.addEventListener('abort', onAbortDuringBody, {
-              once: true,
-            });
-
-            res.on('data', (chunk: Buffer | Uint8Array) => {
-              if (streamClosed) {
-                return;
-              }
-              const view =
-                chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-              bytesReceived += view.byteLength;
-              if (bytesReceived > req.maxBytes) {
-                failStream(
-                  new UpstreamError(
-                    'External response exceeded maximum allowed byte limit.',
-                    {
-                      reason: 'MAX_BYTES_EXCEEDED',
-                      maxBytes: req.maxBytes,
-                    },
-                  ),
-                );
-                return;
-              }
-              streamController.enqueue(new Uint8Array(view));
-            });
-
-            res.on('end', () => {
-              if (streamClosed) {
-                return;
-              }
-              streamClosed = true;
+          const detachBodyListeners = (): void => {
+            if (onAbortDuringBody) {
               controller.signal.removeEventListener('abort', onAbortDuringBody);
-              cleanup();
-              streamController.close();
-            });
+              onAbortDuringBody = null;
+            }
+            if (onResClose) {
+              res.off('close', onResClose);
+              onResClose = null;
+            }
+          };
 
-            res.on('error', (err) => {
-              controller.signal.removeEventListener('abort', onAbortDuringBody);
-              failStream(
-                timedOut
+          const body = new ReadableStream<Uint8Array>({
+            start(streamController) {
+              const failStream = (err: Error): void => {
+                if (streamClosed) {
+                  return;
+                }
+                streamClosed = true;
+                detachBodyListeners();
+                cleanup();
+                res.destroy();
+                httpReq?.destroy();
+                streamController.error(err);
+              };
+
+              onAbortDuringBody = (): void => {
+                const reason = timedOut
                   ? new UpstreamError('External request timed out.', {
                       reason: 'TIMEOUT',
                       timeoutMs: req.timeoutMs,
                     })
-                  : err,
-              );
-            });
-          },
-          cancel() {
-            streamClosed = true;
-            cleanup();
-            res.destroy();
-            httpReq.destroy();
-          },
-        });
+                  : controller.signal.reason instanceof Error
+                    ? controller.signal.reason
+                    : new Error('Request aborted.');
+                failStream(reason);
+              };
 
-        resolve({ status, headers, body });
-      },
-    );
+              onResClose = (): void => {
+                if (!streamClosed && !res.complete) {
+                  failStream(
+                    new UpstreamError(
+                      'External HTTPS stream closed prematurely.',
+                      { reason: 'PREMATURE_CLOSE' },
+                    ),
+                  );
+                }
+              };
 
-    httpReq.on('error', (err) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      if (timedOut) {
+              controller.signal.addEventListener('abort', onAbortDuringBody, {
+                once: true,
+              });
+              res.on('close', onResClose);
+
+              res.on('data', (chunk: Buffer | Uint8Array) => {
+                if (streamClosed) {
+                  return;
+                }
+                const view =
+                  chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+                bytesReceived += view.byteLength;
+                if (bytesReceived > req.maxBytes) {
+                  failStream(
+                    new UpstreamError(
+                      'External response exceeded maximum allowed byte limit.',
+                      {
+                        reason: 'MAX_BYTES_EXCEEDED',
+                        maxBytes: req.maxBytes,
+                      },
+                    ),
+                  );
+                  return;
+                }
+                streamController.enqueue(new Uint8Array(view));
+              });
+
+              res.on('end', () => {
+                if (streamClosed) {
+                  return;
+                }
+                streamClosed = true;
+                detachBodyListeners();
+                cleanup();
+                streamController.close();
+              });
+
+              res.on('error', (err) => {
+                if (timedOut) {
+                  failStream(
+                    new UpstreamError('External request timed out.', {
+                      reason: 'TIMEOUT',
+                      timeoutMs: req.timeoutMs,
+                    }),
+                  );
+                  return;
+                }
+                if (req.signal?.aborted) {
+                  failStream(
+                    req.signal.reason instanceof Error
+                      ? req.signal.reason
+                      : new Error('Request aborted.'),
+                  );
+                  return;
+                }
+                failStream(
+                  err instanceof UpstreamError
+                    ? err
+                    : new UpstreamError('External HTTPS stream failed.', {
+                        reason: err.message,
+                      }),
+                );
+              });
+            },
+            cancel() {
+              streamClosed = true;
+              detachBodyListeners();
+              cleanup();
+              res.destroy();
+              httpReq?.destroy();
+            },
+          });
+
+          resolve({ status, headers, body });
+        },
+      );
+
+      httpReq.on('error', (err) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        if (timedOut) {
+          reject(
+            new UpstreamError('External request timed out.', {
+              reason: 'TIMEOUT',
+              timeoutMs: req.timeoutMs,
+            }),
+          );
+          return;
+        }
+        if (req.signal?.aborted) {
+          reject(
+            req.signal.reason instanceof Error
+              ? req.signal.reason
+              : new Error('Request aborted.'),
+          );
+          return;
+        }
         reject(
-          new UpstreamError('External request timed out.', {
-            reason: 'TIMEOUT',
-            timeoutMs: req.timeoutMs,
+          new UpstreamError('External HTTPS request failed.', {
+            reason: err.message,
           }),
         );
-        return;
-      }
-      if (req.signal?.aborted) {
-        reject(
-          req.signal.reason instanceof Error
-            ? req.signal.reason
-            : new Error('Request aborted.'),
-        );
-        return;
-      }
-      reject(
-        new UpstreamError('External HTTPS request failed.', {
-          reason: err.message,
-        }),
-      );
-    });
+      });
 
-    if (req.body !== undefined) {
-      httpReq.write(req.body);
+      if (req.body !== undefined) {
+        httpReq.write(req.body);
+      }
+      httpReq.end();
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        httpReq?.destroy();
+        reject(
+          new UpstreamError('External HTTPS request failed.', {
+            reason:
+              err instanceof Error
+                ? err.message
+                : 'Request initialization failed.',
+          }),
+        );
+      }
     }
-    httpReq.end();
   });
 }
 
@@ -929,6 +1048,7 @@ export async function safeFetch(
       body: currentBody,
       pinnedAddress: validated.pinnedAddress,
       pinnedFamily: validated.pinnedFamily,
+      resolvedAddresses: validated.resolvedAddresses,
       servername: validated.hostname,
       timeoutMs,
       maxBytes,

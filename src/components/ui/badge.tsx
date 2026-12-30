@@ -15,11 +15,11 @@ export type BadgeSize = 'sm' | 'md';
 
 const BADGE_CLASSES: Record<BadgeVariant, string> = {
   default: 'bg-elevated text-secondary border-subtle',
-  accent: 'bg-accent-soft text-accent border-accent/25',
-  success: 'bg-success-soft text-success border-success/25',
-  warning: 'bg-warning-soft text-warning border-warning/25',
-  danger: 'bg-danger-soft text-danger border-danger/25',
-  info: 'bg-info-soft text-info border-info/25',
+  accent: 'bg-accent-soft text-accent-ink border-accent/25',
+  success: 'bg-success-soft text-success-ink border-success/25',
+  warning: 'bg-warning-soft text-warning-ink border-warning/25',
+  danger: 'bg-danger-soft text-danger-ink border-danger/25',
+  info: 'bg-info-soft text-info-ink border-info/25',
   outline: 'bg-transparent text-secondary border-subtle',
   neutral: 'bg-transparent text-primary border-subtle',
 };

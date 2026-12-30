@@ -516,6 +516,7 @@ export interface CreateLeadInput {
 export interface ListLeadsFilter {
   stage?: LeadStage;
   priority?: Priority;
+  signalIds?: string[];
   q?: string;
   limit?: number;
   offset?: number;
@@ -604,6 +605,10 @@ export interface StorageOperations {
   finalizeIdempotencyKey(
     input: FinalizeIdempotencyKeyInput,
   ): Promise<IdempotencyKeyRecord | null>;
+  pruneExpiredIdempotencyKeys(params: {
+    now: Date;
+    limit?: number;
+  }): Promise<number>;
   recordRateLimitHitAndCount(
     params: RateLimitCheckParams,
   ): Promise<RateLimitCheckResult>;
@@ -625,6 +630,7 @@ export interface StorageOperations {
   createJob(input: CreateJobInput): Promise<JobRecord>;
   getJobById(tenantId: string, jobId: string): Promise<JobRecord | null>;
   listJobs(tenantId: string, filter?: ListJobsFilter): Promise<JobRecord[]>;
+  listLatestJobPerMonitor(tenantId: string): Promise<JobRecord[]>;
   claimNextQueuedJobRow(params: {
     workerId: string;
     now: Date;
@@ -686,6 +692,7 @@ export interface StorageOperations {
     tenantId: string,
     signalId: string,
     updatedAt: Date,
+    triageId?: string,
   ): Promise<CrmLeadRecord | null>;
   syncLeadReplyApprovalBySignalId(
     tenantId: string,
@@ -714,6 +721,7 @@ export interface TransactionalUnitOfWork extends StorageOperations {
   lockTenantSettings(tenantId: string): Promise<TenantSettingsRecord | null>;
   lockCreditAccount(tenantId: string): Promise<CreditAccountRecord | null>;
   lockJobRow(tenantId: string, jobId: string): Promise<JobRecord | null>;
+  lockLeadRow(tenantId: string, leadId: string): Promise<CrmLeadRecord | null>;
   findAndLockNextExpiredJob(params: {
     now: Date;
     tenantId?: string;

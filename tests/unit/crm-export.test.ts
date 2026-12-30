@@ -607,5 +607,170 @@ describe.each(['memory', 'postgres'] as const)(
         await fixture.close();
       }
     });
+
+    it('FIX-01 & FIX-04 regression: serializes concurrent updateLead transitions and syncs crm_leads.triage_id after promote-then-triage (with fallback priority join)', async (ctx) => {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const fixture = await createDualStorageFixture(driver, clock);
+      if (!fixture) {
+        ctx.skip('Pre-approved Node >= 25 local PGlite fallback');
+        return;
+      }
+
+      try {
+        const { adapter } = fixture;
+        const crmService = new CrmService(adapter, clock);
+        const creditService = new CreditService(adapter, clock);
+        const rateLimiter = new RateLimiter(adapter, clock);
+        const aiService = new AiTriageService({
+          storage: adapter,
+          creditService,
+          rateLimiter,
+          clock,
+          zeroKeyChunkDelayMs: 0,
+          logger: createLogger({ component: 'test-crm-fix', sink: () => {} }),
+        });
+
+        // FIX-01: Concurrent updateLead (Contacted -> Booked vs Contacted -> Qualified)
+        const manualLead = await crmService.createManualLead(
+          DEFAULT_TENANT_ID,
+          'Owner',
+          {
+            companyOrHandle: 'Concurrency Labs',
+            title: 'Stage lock parity check',
+            stage: 'Contacted',
+            estimatedValueUsd: 40_000,
+          },
+        );
+
+        const [resBooked, resQualified] = await Promise.allSettled([
+          crmService.updateLead(DEFAULT_TENANT_ID, manualLead.lead.id, 'Owner', {
+            stage: 'Booked',
+          }),
+          crmService.updateLead(DEFAULT_TENANT_ID, manualLead.lead.id, 'Owner', {
+            stage: 'Qualified',
+          }),
+        ]);
+
+        const wins = [resBooked, resQualified].filter(
+          (r) => r.status === 'fulfilled',
+        );
+        const losses = [resBooked, resQualified].filter(
+          (r): r is PromiseRejectedResult => r.status === 'rejected',
+        );
+        expect(wins).toHaveLength(1);
+        expect(losses).toHaveLength(1);
+        expect(losses[0]?.reason).toMatchObject({
+          statusCode: 400,
+          code: 'VALIDATION_ERROR',
+        });
+
+        const finalStage = (await adapter.getLeadById(
+          DEFAULT_TENANT_ID,
+          manualLead.lead.id,
+        ))!.stage;
+        expect(['Booked', 'Qualified']).toContain(finalStage);
+
+        const stageAudits = (
+          await adapter.listAuditLogs(DEFAULT_TENANT_ID, {
+            entityType: 'lead',
+            entityId: manualLead.lead.id,
+          })
+        ).filter((l) => l.action === 'stage_changed');
+        expect(stageAudits).toHaveLength(1);
+        expect(stageAudits[0]?.fromState).toBe('Contacted');
+        expect(stageAudits[0]?.toState).toBe(finalStage);
+
+        // FIX-04: Promote untriaged signal sig_cp_06 FIRST (triageId = null), THEN run AI triage
+        const promoted = await crmService.promoteSignal(
+          DEFAULT_TENANT_ID,
+          'sig_cp_06',
+          'Analyst',
+        );
+        expect(promoted.alreadyPromoted).toBe(false);
+        expect(promoted.lead.triageId).toBeNull();
+
+        const prepared = await aiService.prepareTriageStream({
+          tenantId: DEFAULT_TENANT_ID,
+          signalId: 'sig_cp_06',
+          actorRole: 'Owner',
+        });
+        const triageOutcome = await prepared.run(() => {});
+        expect(triageOutcome.ok).toBe(true);
+        expect(triageOutcome.triage).not.toBeNull();
+        const triage = triageOutcome.triage!;
+
+        // getLeadDetail, listLeads({ priority }), and JSON export all agree on triageId
+        const detail = await crmService.getLeadDetail(
+          DEFAULT_TENANT_ID,
+          promoted.lead.id,
+          'Viewer',
+        );
+        expect(detail.lead.triageId).toBe(triage.id);
+        expect(detail.triage?.id).toBe(triage.id);
+
+        const byPriority = await crmService.listLeads(
+          DEFAULT_TENANT_ID,
+          'Viewer',
+          { priority: triage.priority },
+        );
+        const matched = byPriority.find((l) => l.id === promoted.lead.id);
+        expect(matched).toBeDefined();
+        expect(matched?.triageId).toBe(triage.id);
+
+        const jsonExport = await crmService.exportLeads(
+          DEFAULT_TENANT_ID,
+          'Viewer',
+          'json',
+        );
+        const exported = JSON.parse(jsonExport.body) as {
+          leads: Array<{ id: string; triageId: string | null }>;
+        };
+        expect(
+          exported.leads.find((l) => l.id === promoted.lead.id)?.triageId,
+        ).toBe(triage.id);
+
+        // Defense-in-depth: even if a legacy lead row has triageId = null while
+        // an ai_triages row exists for its signalId, listLeads({ priority }) finds it.
+        const legacyLead = await adapter.createLead({
+          id: 'lead_legacy_null_triage',
+          tenantId: DEFAULT_TENANT_ID,
+          signalId: 'sig_cp_07',
+          triageId: null,
+          companyOrHandle: 'Legacy Signal Co',
+          title: 'Promoted before triage_id backfill',
+          source: 'github_issues',
+          stage: 'New',
+          estimatedValueUsd: 22_000,
+          notes: 'Legacy row test',
+          createdAt: clock.now(),
+          updatedAt: clock.now(),
+        });
+        await adapter.upsertAiTriage({
+          id: 'tri_legacy_sig_cp_07',
+          tenantId: DEFAULT_TENANT_ID,
+          signalId: 'sig_cp_07',
+          intentScore: 88,
+          buyingStage: 'evaluation',
+          priority: 'urgent',
+          confidence: 0.91,
+          painPoints: ['Alert noise'],
+          recommendedAngle: 'Focus on deterministic routing',
+          humanReviewDraftReply:
+            'Happy to share how teams cut alert noise with deterministic OTel routing.',
+          modelMode: 'zero_key',
+          modelId: 'signalflow-zero-key-v1',
+          creditCost: 2,
+          createdAt: clock.now(),
+          updatedAt: clock.now(),
+        });
+
+        const urgentLeads = await adapter.listLeads(DEFAULT_TENANT_ID, {
+          priority: 'urgent',
+        });
+        expect(urgentLeads.some((l) => l.id === legacyLead.id)).toBe(true);
+      } finally {
+        await fixture.close();
+      }
+    });
   },
 );

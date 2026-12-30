@@ -172,7 +172,8 @@ export class WorkerRunner {
     });
 
     let sweptReservationsCount = 0;
-    const nowMs = this.clock.now().getTime();
+    const now = this.clock.now();
+    const nowMs = now.getTime();
     if (
       !this.stopping &&
       (this.lastReservationSweepMs === null ||
@@ -181,6 +182,7 @@ export class WorkerRunner {
     ) {
       const swept = await this.creditService.sweepExpiredReservations({});
       sweptReservationsCount = swept.refundedCount;
+      await this.storage.pruneExpiredIdempotencyKeys({ now });
       this.lastReservationSweepMs = nowMs;
     }
 

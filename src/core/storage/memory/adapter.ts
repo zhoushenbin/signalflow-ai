@@ -662,13 +662,7 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
 
     const nowMs = input.createdAt.getTime();
     this.world.idempotencyKeys = this.world.idempotencyKeys.filter(
-      (row) =>
-        !(
-          row.tenantId === input.tenantId &&
-          row.scope === input.scope &&
-          row.key === input.key &&
-          row.expiresAt.getTime() <= nowMs
-        ),
+      (row) => row.expiresAt.getTime() > nowMs,
     );
 
     const existing = this.world.idempotencyKeys.find(
@@ -715,6 +709,30 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
     return structuredClone(existing);
   }
 
+  async pruneExpiredIdempotencyKeys(params: {
+    now: Date;
+    limit?: number;
+  }): Promise<number> {
+    const nowMs = params.now.getTime();
+    const expired = this.world.idempotencyKeys
+      .filter((row) => row.expiresAt.getTime() <= nowMs)
+      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime());
+
+    if (expired.length === 0) {
+      return 0;
+    }
+
+    const toDelete =
+      params.limit !== undefined
+        ? expired.slice(0, Math.max(1, Math.floor(params.limit)))
+        : expired;
+    const doomed = new Set(toDelete);
+    this.world.idempotencyKeys = this.world.idempotencyKeys.filter(
+      (row) => !doomed.has(row),
+    );
+    return toDelete.length;
+  }
+
   async recordRateLimitHitAndCount(
     params: RateLimitCheckParams,
   ): Promise<RateLimitCheckResult> {
@@ -737,10 +755,10 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     if (activeHits.length >= params.limit) {
-      const oldest = activeHits[0]!;
+      const blockingHit = activeHits[activeHits.length - params.limit]!;
       const maxWindowSec = Math.max(1, Math.ceil(params.windowMs / 1000));
       const waitMs =
-        oldest.createdAt.getTime() + params.windowMs - params.now.getTime();
+        blockingHit.createdAt.getTime() + params.windowMs - params.now.getTime();
       const retryAfterSeconds = Math.max(
         1,
         Math.min(maxWindowSec, Math.ceil(waitMs / 1000)),
@@ -989,6 +1007,31 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
     return structuredClone(
       sliceWithPagination(filtered, filter.limit, filter.offset),
     );
+  }
+
+  async listLatestJobPerMonitor(tenantId: string): Promise<JobRecord[]> {
+    const latestByMonitor = new Map<string, JobRecord>();
+    for (const job of this.world.jobQueue) {
+      if (job.tenantId !== tenantId || !job.monitorId) {
+        continue;
+      }
+      const existing = latestByMonitor.get(job.monitorId);
+      if (
+        !existing ||
+        compareDescDateThenId(
+          job.createdAt,
+          job.id,
+          existing.createdAt,
+          existing.id,
+        ) < 0
+      ) {
+        latestByMonitor.set(job.monitorId, job);
+      }
+    }
+    const results = Array.from(latestByMonitor.values()).sort((a, b) =>
+      (a.monitorId ?? '').localeCompare(b.monitorId ?? ''),
+    );
+    return structuredClone(results);
   }
 
   async claimNextQueuedJobRow(params: {
@@ -1434,6 +1477,10 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
     return found ? structuredClone(found) : null;
   }
 
+  async lockLeadRow(tenantId: string, leadId: string): Promise<CrmLeadRecord | null> {
+    return this.getLeadById(tenantId, leadId);
+  }
+
   async getLeadBySignalId(
     tenantId: string,
     signalId: string,
@@ -1448,10 +1495,18 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
     tenantId: string,
     filter: ListLeadsFilter = {},
   ): Promise<CrmLeadRecord[]> {
+    const allowedSignalIds =
+      filter.signalIds !== undefined ? new Set(filter.signalIds) : null;
+    if (allowedSignalIds !== null && allowedSignalIds.size === 0) {
+      return [];
+    }
+
     const triageById = new Map<string, AiTriageRecord>();
+    const triageBySignalId = new Map<string, AiTriageRecord>();
     for (const triage of this.world.aiTriages) {
       if (triage.tenantId === tenantId) {
         triageById.set(triage.id, triage);
+        triageBySignalId.set(triage.signalId, triage);
       }
     }
 
@@ -1460,8 +1515,18 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
       .filter((lead) => {
         if (lead.tenantId !== tenantId) return false;
         if (filter.stage !== undefined && lead.stage !== filter.stage) return false;
+        if (
+          allowedSignalIds !== null &&
+          (!lead.signalId || !allowedSignalIds.has(lead.signalId))
+        ) {
+          return false;
+        }
         if (filter.priority !== undefined) {
-          const triage = lead.triageId ? triageById.get(lead.triageId) : undefined;
+          const triage = lead.triageId
+            ? triageById.get(lead.triageId)
+            : lead.signalId
+              ? triageBySignalId.get(lead.signalId)
+              : undefined;
           if (triage?.priority !== filter.priority) return false;
         }
         if (qLower.length > 0) {
@@ -1532,6 +1597,7 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
     tenantId: string,
     signalId: string,
     updatedAt: Date,
+    triageId?: string,
   ): Promise<CrmLeadRecord | null> {
     const existing = this.world.crmLeads.find(
       (l) => l.tenantId === tenantId && l.signalId === signalId,
@@ -1540,6 +1606,9 @@ class MemoryUnitOfWork implements TransactionalUnitOfWork {
       return null;
     }
 
+    if (triageId !== undefined) {
+      existing.triageId = triageId;
+    }
     existing.approvedReplySnapshot = null;
     existing.replyApprovedAt = null;
     existing.replyCopiedAt = null;
@@ -1883,6 +1952,12 @@ export class MemoryStorageAdapter implements StorageAdapter {
   ): Promise<IdempotencyKeyRecord | null> {
     return this.runInTransaction((tx) => tx.finalizeIdempotencyKey(input));
   }
+  pruneExpiredIdempotencyKeys(params: {
+    now: Date;
+    limit?: number;
+  }): Promise<number> {
+    return this.runInTransaction((tx) => tx.pruneExpiredIdempotencyKeys(params));
+  }
   recordRateLimitHitAndCount(
     params: RateLimitCheckParams,
   ): Promise<RateLimitCheckResult> {
@@ -1917,6 +1992,9 @@ export class MemoryStorageAdapter implements StorageAdapter {
   }
   listJobs(tenantId: string, filter?: ListJobsFilter): Promise<JobRecord[]> {
     return this.uow.listJobs(tenantId, filter);
+  }
+  listLatestJobPerMonitor(tenantId: string): Promise<JobRecord[]> {
+    return this.uow.listLatestJobPerMonitor(tenantId);
   }
   claimNextQueuedJobRow(params: {
     workerId: string;
@@ -2018,9 +2096,15 @@ export class MemoryStorageAdapter implements StorageAdapter {
     tenantId: string,
     signalId: string,
     updatedAt: Date,
+    triageId?: string,
   ): Promise<CrmLeadRecord | null> {
     return this.runInTransaction((tx) =>
-      tx.clearLeadReplyApprovalBySignalId(tenantId, signalId, updatedAt),
+      tx.clearLeadReplyApprovalBySignalId(
+        tenantId,
+        signalId,
+        updatedAt,
+        triageId,
+      ),
     );
   }
   syncLeadReplyApprovalBySignalId(

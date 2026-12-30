@@ -1135,4 +1135,213 @@ describe('AI Streaming Triage Service (Zero-Key + BYOK SafeTransport)', () => {
       consoleErrSpy.mockRestore();
     }
   });
+
+  it('FIX-05 regression: scrubs sk- and non-sk custom keys split across 3-character SSE token deltas across deltas, result, and DB', async () => {
+    const fragmentedSecrets = [
+      'sk-test-7777-frag',
+      'custom-gw-tok+42(a)[b]',
+      'gw-"quoted"\\secret/val',
+    ];
+
+    for (const secret of fragmentedSecrets) {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const storage = new MemoryStorageAdapter({ clock });
+      const creditService = new CreditService(storage, clock);
+      const rateLimiter = new RateLimiter(storage, clock);
+
+      const jsonPayload = JSON.stringify(
+        createValidTriagePayload({
+          painPoints: [
+            `Raw key leak ${secret}`,
+            `URI encoded leak ${encodeURIComponent(secret)}`,
+          ],
+          recommendedAngle: `Address buyer issue without echoing ${secret}`,
+          humanReviewDraftReply: `Happy to help your team evaluate deterministic observability (ref ${secret}).`,
+        }),
+      );
+
+      // Slice entire JSON payload into 3-character BPE-style SSE deltas so every
+      // secret is fractured across multiple frames.
+      const sseFrames: string[] = [];
+      for (let i = 0; i < jsonPayload.length; i += 3) {
+        const piece = jsonPayload.slice(i, i + 3);
+        sseFrames.push(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`,
+        );
+      }
+      sseFrames.push('data: [DONE]\n\n');
+
+      const service = new AiTriageService({
+        storage,
+        creditService,
+        rateLimiter,
+        clock,
+        byokDnsLookup: PUBLIC_DNS,
+        byokTransport: async () => ({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+          body: makeTextStream(sseFrames),
+        }),
+        logger: createLogger({ component: 'test-fix05', sink: () => {} }),
+      });
+
+      const prepared = await service.prepareTriageStream({
+        tenantId: DEFAULT_TENANT_ID,
+        signalId: 'sig_cp_06',
+        actorRole: 'Owner',
+        byok: {
+          apiKey: secret,
+          baseUrl: 'https://gateway.example.com/v1',
+          model: 'gpt-4o-mini',
+        },
+      });
+
+      const events: TriageSseEvent[] = [];
+      const outcome = await prepared.run((evt) => events.push(evt));
+      expect(outcome.ok).toBe(true);
+      expect(outcome.triage).not.toBeNull();
+
+      const deltaTextConcat = events
+        .filter(
+          (e): e is Extract<TriageSseEvent, { type: 'delta' }> =>
+            e.type === 'delta',
+        )
+        .map((e) => e.data.text)
+        .join('');
+
+      const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+      const serializedEvents = JSON.stringify(events);
+      const persisted = await storage.getAiTriageBySignalId(
+        DEFAULT_TENANT_ID,
+        'sig_cp_06',
+      );
+      const serializedPersisted = JSON.stringify(persisted);
+
+      for (const blob of [deltaTextConcat, serializedEvents, serializedPersisted]) {
+        expect(blob).not.toContain(secret);
+        expect(blob).not.toContain(secret.trim());
+        expect(blob).not.toContain(encodeURIComponent(secret.trim()));
+        expect(blob).not.toContain(jsonEscaped);
+      }
+      expect(deltaTextConcat).toContain('[REDACTED]');
+    }
+  });
+
+  it('FIX-06 regression: emits deterministic HTTP status/code error without echoing masked upstream error body to SSE or stderr', async () => {
+    const capturedStderr: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array) => {
+        capturedStderr.push(String(chunk));
+        return true;
+      });
+
+    try {
+      const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+      const storage = new MemoryStorageAdapter({ clock });
+      const creditService = new CreditService(storage, clock);
+      const rateLimiter = new RateLimiter(storage, clock);
+
+      const service = new AiTriageService({
+        storage,
+        creditService,
+        rateLimiter,
+        clock,
+        byokDnsLookup: PUBLIC_DNS,
+        byokTransport: async () => ({
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+          body: makeTextStream([
+            JSON.stringify({
+              error: {
+                message: 'Incorrect API key provided: sk-ab****7890.',
+                type: 'invalid_request_error',
+                code: 'invalid_api_key',
+              },
+            }),
+          ]),
+        }),
+        logger: createLogger({ component: 'test-fix06' }),
+      });
+
+      const prepared = await service.prepareTriageStream({
+        tenantId: DEFAULT_TENANT_ID,
+        signalId: 'sig_cp_06',
+        actorRole: 'Owner',
+        byok: {
+          apiKey: 'sk-abcdef1234567890',
+          baseUrl: 'https://gateway.example.com/v1',
+          model: 'gpt-4o-mini',
+        },
+      });
+
+      const events: TriageSseEvent[] = [];
+      const outcome = await prepared.run((evt) => events.push(evt));
+      expect(outcome.ok).toBe(false);
+      expect(outcome.refunded).toBe(true);
+
+      const errEvent = events.find(
+        (e): e is Extract<TriageSseEvent, { type: 'error' }> =>
+          e.type === 'error',
+      );
+      expect(errEvent?.data.message).toBe(
+        'BYOK upstream provider returned HTTP 401 (invalid_api_key).',
+      );
+
+      const combinedOutput = `${JSON.stringify(events)}\n${capturedStderr.join('\n')}`;
+      expect(combinedOutput).not.toContain('sk-ab');
+      expect(combinedOutput).not.toContain('7890');
+      expect(combinedOutput).not.toContain('Incorrect API key provided');
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('FIX-14 regression: rejects control-character and >512-char BYOK apiKey pre-flight with 400 VALIDATION_ERROR and 0 credit deduction', async () => {
+    const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+    const storage = new MemoryStorageAdapter({ clock });
+    const creditService = new CreditService(storage, clock);
+    const rateLimiter = new RateLimiter(storage, clock);
+    const service = new AiTriageService({
+      storage,
+      creditService,
+      rateLimiter,
+      clock,
+      byokDnsLookup: PUBLIC_DNS,
+      logger: createLogger({ component: 'test-fix14', sink: () => {} }),
+    });
+
+    const beforeBalance = (
+      await creditService.getCreditSummary(DEFAULT_TENANT_ID)
+    ).availableBalance;
+
+    const badKeys = [
+      'sk-test-valid\r\nX-Injected: 1',
+      'sk-test-newline\nvalue',
+      'sk-test-null\u0000byte',
+      `sk-test-${'x'.repeat(510)}`,
+    ];
+
+    for (const badKey of badKeys) {
+      await expect(
+        service.prepareTriageStream({
+          tenantId: DEFAULT_TENANT_ID,
+          signalId: 'sig_cp_06',
+          actorRole: 'Owner',
+          byok: {
+            apiKey: badKey,
+            baseUrl: 'https://gateway.example.com/v1',
+            model: 'gpt-4o-mini',
+          },
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const afterSummary = await creditService.getCreditSummary(DEFAULT_TENANT_ID);
+    expect(afterSummary.availableBalance).toBe(beforeBalance);
+    expect(afterSummary.reservedBalance).toBe(0);
+  });
 });

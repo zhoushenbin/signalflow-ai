@@ -445,4 +445,55 @@ describe('WorkerRunner & Worker Config (TC-UNIT-12)', () => {
     );
     expect(jobAfter?.status).toBe('completed');
   });
+
+  it('FIX-08 regression: prunes expired idempotency_keys on the periodic maintenance tick in runOnce()', async () => {
+    const clock = new FakeClock('2026-12-30T12:00:00.000Z');
+    const storage = new MemoryStorageAdapter({ clock });
+
+    const pruneSpy = vi.spyOn(storage, 'pruneExpiredIdempotencyKeys');
+
+    // Insert an expired key and an unexpired key
+    await storage.tryClaimIdempotencyKey({
+      tenantId: DEFAULT_TENANT_ID,
+      scope: 'POST:/api/leads',
+      key: 'worker-prune-expired',
+      requestHash: 'hash-expired',
+      createdAt: clock.now(),
+      expiresAt: new Date(clock.now().getTime() + 5_000),
+    });
+    await storage.tryClaimIdempotencyKey({
+      tenantId: DEFAULT_TENANT_ID,
+      scope: 'POST:/api/leads',
+      key: 'worker-prune-active',
+      requestHash: 'hash-active',
+      createdAt: clock.now(),
+      expiresAt: new Date(clock.now().getTime() + 120_000),
+    });
+
+    clock.advanceMs(10_000);
+
+    const runner = new WorkerRunner({
+      storage,
+      config: makeConfig({ reservationSweepIntervalMs: 30_000 }),
+      clock,
+      logger: makeSilentLogger(),
+    });
+
+    await runner.runOnce();
+
+    expect(pruneSpy).toHaveBeenCalledTimes(1);
+    const prunedCount = await pruneSpy.mock.results[0]!.value;
+    expect(prunedCount).toBe(1);
+
+    // Active key remains intact (claiming again returns claimed: false)
+    const activeCheck = await storage.tryClaimIdempotencyKey({
+      tenantId: DEFAULT_TENANT_ID,
+      scope: 'POST:/api/leads',
+      key: 'worker-prune-active',
+      requestHash: 'hash-active',
+      createdAt: clock.now(),
+      expiresAt: new Date(clock.now().getTime() + 120_000),
+    });
+    expect(activeCheck.claimed).toBe(false);
+  });
 });

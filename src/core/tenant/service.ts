@@ -72,6 +72,11 @@ export class TenantService {
   }
 
   async getWorkspaceDetail(tenantId: string): Promise<WorkspaceDetail> {
+    await this.storage.sweepExpiredReservations({
+      now: this.clock.now(),
+      tenantId,
+    });
+
     const [tenant, settings, creditAccount] = await Promise.all([
       this.storage.getTenantById(tenantId),
       this.storage.getTenantSettings(tenantId),

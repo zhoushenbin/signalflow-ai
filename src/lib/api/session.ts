@@ -27,6 +27,8 @@ export const DEMO_SESSION_COOKIE = 'sf_demo_session';
 export const PG_CONTEXT_COOKIE = 'sf_pg_ctx';
 export const DEMO_SESSION_HEADER = 'x-demo-session-id';
 export const DEMO_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{8,64}$/;
+export const MINTED_SESSION_COOKIE_REGEX = /^[0-9a-f]{32}$/;
+const COOKIE_SESSION_PREFIX = 'cookie:';
 export const PG_PREFS_MAX_ENTRIES = 200;
 
 export interface ApiRuntimeOverrides {
@@ -156,7 +158,9 @@ export function parseCookieHeader(cookieHeader: string | null): Map<string, stri
     } catch {
       decoded = rawValue;
     }
-    cookies.set(key, decoded);
+    if (!cookies.has(key)) {
+      cookies.set(key, decoded);
+    }
   }
   return cookies;
 }
@@ -370,26 +374,32 @@ export async function resolveApiSession(
   }
 
   const cookieSessionId = cookies.get(DEMO_SESSION_COOKIE);
-  if (cookieSessionId && DEMO_SESSION_ID_REGEX.test(cookieSessionId)) {
-    const entry = store.getOrCreateSession(cookieSessionId);
-    return {
-      driver,
-      storage: entry.adapter,
-      tenantId: entry.activeTenantId,
-      role: entry.activeRole,
-      sessionId: entry.sessionId,
-      authSource: 'cookie',
-      setCookieHeader: null,
-      memoryEntry: entry,
-      capturedEpoch: entry.epoch,
-      sessionAbortSignal: entry.abortController.signal,
-      clock,
-    };
+  if (cookieSessionId && MINTED_SESSION_COOKIE_REGEX.test(cookieSessionId)) {
+    const existingEntry = store.getSession(
+      `${COOKIE_SESSION_PREFIX}${cookieSessionId}`,
+    );
+    if (existingEntry) {
+      return {
+        driver,
+        storage: existingEntry.adapter,
+        tenantId: existingEntry.activeTenantId,
+        role: existingEntry.activeRole,
+        sessionId: existingEntry.sessionId,
+        authSource: 'cookie',
+        setCookieHeader: null,
+        memoryEntry: existingEntry,
+        capturedEpoch: existingEntry.epoch,
+        sessionAbortSignal: existingEntry.abortController.signal,
+        clock,
+      };
+    }
   }
 
-  // Mint strictly random hex session ID via crypto.randomBytes(16).
+  // Mint strictly random 32-hex session ID via crypto.randomBytes(16) and store
+  // under a dedicated `cookie:` namespace so browser cookies cannot collide
+  // with `x-demo-session-id` header sessions or be fixed by an attacker.
   const mintedId = crypto.randomBytes(16).toString('hex');
-  const entry = store.getOrCreateSession(mintedId);
+  const entry = store.getOrCreateSession(`${COOKIE_SESSION_PREFIX}${mintedId}`);
   return {
     driver,
     storage: entry.adapter,

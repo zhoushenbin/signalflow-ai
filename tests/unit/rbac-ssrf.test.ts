@@ -486,6 +486,18 @@ describe('TC-UNIT-07: SSRF URL Validator, DNS CIDR Matrix, Redirects, Byte Caps 
           return;
         }
 
+        if (req.url === '/abrupt-close') {
+          res.writeHead(200, {
+            'Content-Type': 'text/plain',
+            'Content-Length': '10000',
+          });
+          res.write('partial-body-chunk');
+          setTimeout(() => {
+            req.socket.destroy();
+          }, 20);
+          return;
+        }
+
         res.writeHead(404);
         res.end();
       });
@@ -546,6 +558,27 @@ describe('TC-UNIT-07: SSRF URL Validator, DNS CIDR Matrix, Redirects, Byte Caps 
         },
       );
       expect(allTrue).toEqual([{ address: '93.184.216.34', family: 4 }]);
+
+      // FIX-14: Dual-stack pre-validated resolvedAddresses returns all validated
+      // addresses under { all: true } with IPv4 preferred ahead of IPv6.
+      const dualLookup = createPinnedLookup('2606:2800:220:1:248:1893:25c8:1946', 6, [
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.34', family: 4 }, // duplicate deduplicated
+      ]);
+      const dualAll = await new Promise<Array<{ address: string; family: number }>>(
+        (resolve, reject) => {
+          dualLookup('example.com', { all: true }, (err, addresses) => {
+            if (err) reject(err);
+            else
+              resolve(addresses as Array<{ address: string; family: number }>);
+          });
+        },
+      );
+      expect(dualAll).toEqual([
+        { address: '93.184.216.34', family: 4 },
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      ]);
     });
 
     it('verifies SNI servername, Accept-Encoding: identity, timeout abort, and byte-cap socket destruction over real node:https', async () => {
@@ -637,6 +670,50 @@ describe('TC-UNIT-07: SSRF URL Validator, DNS CIDR Matrix, Redirects, Byte Caps 
         k.includes('loopback.external.example'),
       );
       expect(pooledKeys).toHaveLength(0);
+
+      // 5. FIX-14: Synchronous throw inside https.request (invalid header char)
+      // rejects cleanly with 502 UPSTREAM_ERROR and detaches abort listener.
+      const syncAc = new AbortController();
+      await expect(
+        executeNodeHttpsTransport({
+          url: new URL(`https://loopback.external.example:${serverPort}/ok`),
+          method: 'GET',
+          headers: { Authorization: 'Bearer bad\r\nInjected: 1' },
+          pinnedAddress: '127.0.0.1',
+          pinnedFamily: 4,
+          servername: 'loopback.external.example',
+          timeoutMs: 3_000,
+          maxBytes: 65_536,
+          signal: syncAc.signal,
+          ca: certPem,
+        }),
+      ).rejects.toMatchObject({ code: 'UPSTREAM_ERROR', statusCode: 502 });
+
+      // 6. FIX-15: Premature mid-body TLS socket destruction fails fast (< 500ms
+      // vs 3_000ms timeout) with 502 UPSTREAM_ERROR.
+      const abruptStart = Date.now();
+      const abruptRes = await executeNodeHttpsTransport({
+        url: new URL(
+          `https://loopback.external.example:${serverPort}/abrupt-close`,
+        ),
+        method: 'GET',
+        headers: {},
+        pinnedAddress: '127.0.0.1',
+        pinnedFamily: 4,
+        servername: 'loopback.external.example',
+        timeoutMs: 3_000,
+        maxBytes: 65_536,
+        ca: certPem,
+      });
+
+      const abruptReader = abruptRes.body.getReader();
+      await expect(async () => {
+        while (true) {
+          const { done } = await abruptReader.read();
+          if (done) break;
+        }
+      }).rejects.toMatchObject({ code: 'UPSTREAM_ERROR', statusCode: 502 });
+      expect(Date.now() - abruptStart).toBeLessThan(500);
     });
   });
 });

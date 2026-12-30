@@ -58,6 +58,7 @@ export async function POST(
       {
         job: result.job,
         creditRefunded: result.creditRefunded,
+        refundedCredits: result.creditRefunded ? result.job.creditCost : 0,
       },
       { setCookie: ctx.setCookieHeader },
     );

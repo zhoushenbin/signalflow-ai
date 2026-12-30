@@ -33,4 +33,4 @@ COPY src/core ./src/core
 COPY src/worker ./src/worker
 COPY drizzle ./drizzle
 USER node
-CMD ["npm", "run", "worker"]
+CMD ["node", "--import", "tsx", "src/worker/main.ts"]
